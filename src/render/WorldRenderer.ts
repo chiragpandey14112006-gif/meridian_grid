@@ -290,6 +290,11 @@ export class WorldRenderer {
     this.camGoalDist = Math.min(this.camGoalDist, 24);
   }
 
+  panToWorld(wx: number, wz: number): void {
+    this.camGoalTarget.set(wx, 0, wz);
+    this.clampCamTarget();
+  }
+
   getCameraInfo(): { targetX: number; targetZ: number; dist: number } {
     return { targetX: this.camTarget.x, targetZ: this.camTarget.z, dist: this.camDist };
   }

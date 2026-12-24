@@ -33,7 +33,12 @@ export function InspectorPanel({
   if (snapshot.kind === 'vehicle') {
     const label = snapshot.vehicleType.charAt(0).toUpperCase() + snapshot.vehicleType.slice(1);
     return (
-      <aside className="hud-panel inspector-panel" aria-label="Entity Inspector">
+      <aside
+        className="hud-panel inspector-panel"
+        aria-label="Entity Inspector"
+        onClick={(e) => e.stopPropagation()}
+        onPointerDown={(e) => e.stopPropagation()}
+      >
         <div className="inspector-header">
           <div className="inspector-title-row">
             <span className="inspector-dot" style={{ background: '#f59e0b' }} />
@@ -100,7 +105,12 @@ export function InspectorPanel({
   };
 
   return (
-    <aside className="hud-panel inspector-panel" aria-label="Entity Inspector">
+    <aside
+      className="hud-panel inspector-panel"
+      aria-label="Entity Inspector"
+      onClick={(e) => e.stopPropagation()}
+      onPointerDown={(e) => e.stopPropagation()}
+    >
       <div className="inspector-header">
         <div className="inspector-title-row">
           <span className="inspector-dot" style={{ background: s.colorTag }} />

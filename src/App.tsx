@@ -1,32 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  Activity,
-  AlertTriangle,
-  Building2,
-  BusFront,
-  Compass,
-  Factory,
-  Flame,
-  Hammer,
-  Home,
-  Layers,
-  MousePointer2,
-  Pause,
-  Play,
-  RotateCcw,
-  RotateCw,
-  Route,
-  ShieldCheck,
-  Sun,
-  Trees,
-  Users,
-  Wallet,
-  Zap,
-  type LucideIcon,
-} from 'lucide-react';
+import { Layers } from 'lucide-react';
 import { InspectorPanel } from './components/InspectorPanel';
-import { Minimap } from './components/Minimap';
-import { BUILD_TAB_TOOLS, INFRA_TAB_TOOLS, TOOL_SPECS, fmtCompact } from './engine/catalog';
+import { BUILD_TAB_TOOLS, INFRA_TAB_TOOLS, TOOL_SPECS } from './engine/catalog';
 import { SimEngine } from './engine/SimEngine';
 import type {
   DataLens,
@@ -40,37 +15,19 @@ import type {
   ToolId,
   VisualTheme,
 } from './engine/types';
+import { BuildDock } from './hud/BuildDock';
+import { MinimapAndLensDock } from './hud/MinimapAndLensDock';
+import { SimClockBar } from './hud/SimClockBar';
+import { TopTelemetryBar } from './hud/TopTelemetryBar';
 import { WorldRenderer } from './render/WorldRenderer';
-
-const TOOL_ICONS: Record<ToolId, LucideIcon> = {
-  select: MousePointer2,
-  road: Route,
-  avenue: Layers,
-  residential: Home,
-  commercial: Building2,
-  industrial: Factory,
-  park: Trees,
-  power_gas: Flame,
-  power_solar: Sun,
-  substation: Zap,
-  transit_hub: BusFront,
-  bulldoze: Hammer,
-};
 
 const LENS_OPTIONS: Array<{ id: DataLens; label: string }> = [
   { id: 'none', label: 'Off' },
-  { id: 'flow', label: 'Flow' },
-  { id: 'heat', label: 'Heat' },
   { id: 'power', label: 'Power' },
+  { id: 'heat', label: 'Heat' },
+  { id: 'flow', label: 'Flow' },
   { id: 'path', label: 'Path' },
 ];
-
-function formatClock(minutes: number): string {
-  const m = Math.floor(minutes) % 1440;
-  const hh = String(Math.floor(m / 60)).padStart(2, '0');
-  const mm = String(m % 60).padStart(2, '0');
-  return `${hh}:${mm}`;
-}
 
 export function App() {
   const viewportRef = useRef<HTMLDivElement | null>(null);
@@ -91,6 +48,15 @@ export function App() {
   const [selection, setSelection] = useState<SelectionTarget>(null);
   const [inspector, setInspector] = useState<InspectorSnapshot>(null);
   const [minimapTick, setMinimapTick] = useState(0);
+  const [cashflowHistory, setCashflowHistory] = useState<number[]>(() =>
+    new Array(24).fill(Math.round(simRef.current!.metrics.netRatePerSec)),
+  );
+  const [popRatePerMin, setPopRatePerMin] = useState(0);
+  const lastPopSampleRef = useRef<{ tick: number; pop: number }>({
+    tick: simRef.current!.metrics.tick,
+    pop: simRef.current!.metrics.population,
+  });
+  const lastHistoryTickRef = useRef(simRef.current!.metrics.tick);
   const [hoverInfo, setHoverInfo] = useState<{
     x: number;
     z: number;
@@ -109,6 +75,20 @@ export function App() {
     if (!sim) return;
     setMetrics({ ...sim.metrics });
     setMinimapTick((n) => n + 1);
+
+    if (sim.tick > lastHistoryTickRef.current) {
+      lastHistoryTickRef.current = sim.tick;
+      setCashflowHistory((prev) => [...prev.slice(-23), Math.round(sim.metrics.netRatePerSec)]);
+
+      const dtTicks = sim.tick - lastPopSampleRef.current.tick;
+      if (dtTicks >= 30) {
+        const dPop = sim.metrics.population - lastPopSampleRef.current.pop;
+        const perMin = (dPop / (dtTicks / 30)) * 60;
+        setPopRatePerMin(Math.round(perMin));
+        lastPopSampleRef.current = { tick: sim.tick, pop: sim.metrics.population };
+      }
+    }
+
     const sel = selectionRef.current;
     if (sel) {
       const snap = sim.getInspectorSnapshot(sel);
@@ -241,11 +221,6 @@ export function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [activeTab, activeTool, cycleLens, refreshUI]);
 
-  const tabTools = activeTab === 'build' ? BUILD_TAB_TOOLS : INFRA_TAB_TOOLS;
-  const powerClass = metrics.powerPct > 98 ? 'val-bad' : metrics.powerPct > 84 ? 'val-warn' : 'val-ok';
-  const flowClass = metrics.flowPct < 55 ? 'val-bad' : metrics.flowPct < 75 ? 'val-warn' : 'val-ok';
-  const stabClass = metrics.stabilityPct < 55 ? 'val-bad' : metrics.stabilityPct < 75 ? 'val-warn' : 'val-ok';
-
   const legendMeta = useMemo(() => {
     if (dataLens === 'flow') {
       return {
@@ -314,79 +289,23 @@ export function App() {
         className={`world-canvas ${activeTool !== 'select' ? 'mode-build' : ''}`}
       />
 
-      {/* Zone 1: Top-Left Macro Telemetry (height: 36px) */}
-      <header className="hud-panel telemetry-bar" aria-label="City Telemetry">
-        <div className="brand-mark">
-          <span className="brand-dot" />
-          Meridian
-        </div>
-        <div className="tele-item" title="City Treasury & Net Cashflow">
-          <Wallet size={13} className="tele-icon" />
-          <span className="tele-val mono">${fmtCompact(metrics.funds)}</span>
-          <span className={`tele-sub mono ${metrics.netRatePerSec >= 0 ? 'val-ok' : 'val-bad'}`}>
-            {metrics.netRatePerSec >= 0 ? '+' : ''}
-            {Math.round(metrics.netRatePerSec)}/s
-          </span>
-        </div>
-        <div className="tele-item" title="Population">
-          <Users size={13} className="tele-icon" />
-          <span className="tele-val mono">{fmtCompact(metrics.population)}</span>
-        </div>
-        <div className="tele-item" title="Power Grid Utilization">
-          <Zap size={13} className="tele-icon" />
-          <span className="tele-label">PWR</span>
-          <span className={`tele-val mono ${powerClass}`}>{metrics.powerPct}%</span>
-        </div>
-        <div className="tele-item" title="Traffic Flow Efficiency">
-          <Activity size={13} className="tele-icon" />
-          <span className="tele-label">FLOW</span>
-          <span className={`tele-val mono ${flowClass}`}>{metrics.flowPct}%</span>
-        </div>
-        <div className="tele-item" title="Overall City Stability & Value">
-          <ShieldCheck size={13} className="tele-icon" />
-          <span className="tele-label">STB</span>
-          <span className={`tele-val mono ${stabClass}`}>{metrics.stabilityPct}%</span>
-        </div>
-      </header>
+      {/* Zone 1: Top-Left Macro Telemetry */}
+      <TopTelemetryBar
+        metrics={metrics}
+        cashflowHistory={cashflowHistory}
+        popRatePerMin={popRatePerMin}
+      />
 
-      {/* Zone 2: Top-Right Time & Sim Clock (width: 240px) */}
-      <div className="clock-stack">
-        <div className="hud-panel clock-bar" aria-label="Simulation Clock">
-          <div className="speed-group">
-            <button
-              className={`speed-btn ${speed === 0 ? 'active' : ''}`}
-              onClick={() => setSpeed((s) => (s === 0 ? 1 : 0))}
-              title="Pause / Resume (Space)"
-            >
-              {speed === 0 ? <Play size={11} /> : <Pause size={11} />}
-            </button>
-            {([1, 2, 5] as const).map((mult, idx) => (
-              <button
-                key={mult}
-                className={`speed-btn ${speed === mult ? 'active' : ''}`}
-                onClick={() => setSpeed(mult)}
-                title={`Set speed ${mult}x (key ${idx + 1})`}
-              >
-                {mult}x
-              </button>
-            ))}
-          </div>
-          <div className="clock-readout mono">
-            D{String(metrics.day).padStart(2, '0')} · {formatClock(metrics.clockMinutes)}
-          </div>
-        </div>
-        {metrics.alertCount > 0 && (
-          <button
-            className="alert-badge"
-            onClick={jumpToAlert}
-            title={metrics.alerts[0]?.label ?? 'Jump to alert'}
-          >
-            <AlertTriangle size={11} />
-            <span className="mono">{metrics.alertCount}</span>
-            <span>{metrics.alertCount === 1 ? 'Alert' : 'Alerts'}</span>
-          </button>
-        )}
-      </div>
+      {/* Zone 2: Top-Right Time & Sim Clock */}
+      <SimClockBar
+        speed={speed}
+        day={metrics.day}
+        clockMinutes={metrics.clockMinutes}
+        alertCount={metrics.alertCount}
+        firstAlert={metrics.alerts[0]}
+        onSetSpeed={setSpeed}
+        onJumpToAlert={jumpToAlert}
+      />
 
       {/* Left-Side Data-Lens Legend (only when a lens is active) */}
       {legendMeta && (
@@ -459,132 +378,38 @@ export function App() {
         }}
       />
 
-      {/* Zone 4: Bottom-Center Action & Build Dock (height: 56px) */}
-      <nav className="hud-panel build-dock" aria-label="Build Dock">
-        <div className="dock-tabs">
-          <button
-            className={`dock-tab ${activeTab === 'build' ? 'active' : ''}`}
-            onClick={() => setActiveTab('build')}
-          >
-            Build
-          </button>
-          <button
-            className={`dock-tab ${activeTab === 'infra' ? 'active' : ''}`}
-            onClick={() => setActiveTab('infra')}
-          >
-            Infra
-          </button>
-        </div>
+      {/* Zone 4: Bottom-Center Action & Build Dock */}
+      <BuildDock
+        activeTab={activeTab}
+        activeTool={activeTool}
+        rotation={rotation}
+        funds={metrics.funds}
+        onSelectTab={setActiveTab}
+        onSelectTool={setActiveTool}
+        onRotate={() => setRotation((r) => ((r + 1) % 4) as Direction)}
+      />
 
-        <button
-          className={`dock-btn ${activeTool === 'select' ? 'active' : ''}`}
-          onClick={() => setActiveTool('select')}
-          title="Select & Inspect (0 / Esc)"
-        >
-          <span className="dock-hotkey">0</span>
-          <MousePointer2 size={15} />
-          <span className="dock-btn-label">Select</span>
-        </button>
-
-        <div className="dock-sep" />
-
-        {tabTools.map((toolId, idx) => {
-          const spec = TOOL_SPECS[toolId];
-          const Icon = TOOL_ICONS[toolId];
-          const active = activeTool === toolId;
-          return (
-            <button
-              key={toolId}
-              className={`dock-btn ${active ? 'active' : ''}`}
-              onClick={() => setActiveTool(active ? 'select' : toolId)}
-              title={`${spec.label} ($${spec.cost}) — ${spec.description}`}
-            >
-              <span className="dock-hotkey">{idx + 4}</span>
-              <Icon size={15} />
-              <span className="dock-btn-label">{spec.shortLabel}</span>
-              <span className="dock-accent-bar" style={{ background: spec.accentHex }} />
-            </button>
-          );
-        })}
-
-        <div className="dock-sep" />
-
-        <button
-          className="dock-btn"
-          onClick={() => setRotation((r) => ((r + 1) % 4) as Direction)}
-          title="Rotate Structure Preview (R)"
-        >
-          <span className="dock-hotkey">R</span>
-          <RotateCw size={14} />
-          <span className="dock-btn-label mono">{rotation * 90}°</span>
-        </button>
-
-        <button
-          className={`dock-btn danger ${activeTool === 'bulldoze' ? 'active' : ''}`}
-          onClick={() => setActiveTool((t) => (t === 'bulldoze' ? 'select' : 'bulldoze'))}
-          title="Bulldoze Structure ($25) — X"
-        >
-          <span className="dock-hotkey">X</span>
-          <Hammer size={14} />
-          <span className="dock-btn-label">Demo</span>
-        </button>
-      </nav>
-
-      {/* Zone 5: Bottom-Right Data Lenses & Camera (width: 180px) */}
-      <aside className="hud-panel lens-panel" aria-label="Data Lenses and Camera">
-        <Minimap
-          sim={simRef.current}
-          lens={dataLens}
-          theme={theme}
-          version={minimapTick}
-          getCam={getCam}
-          onJump={(x, z) => rendererRef.current?.focusTile(x, z)}
-        />
-        <div className="lens-grid" title="Cycle data lenses (V)">
-          {LENS_OPTIONS.map((opt) => (
-            <button
-              key={opt.id}
-              className={`lens-chip ${dataLens === opt.id ? 'active' : ''}`}
-              onClick={() => setDataLens(opt.id)}
-            >
-              {opt.label}
-            </button>
-          ))}
-        </div>
-        <div className="cam-row">
-          <button
-            className="cam-btn"
-            onClick={() => rendererRef.current?.resetCamera()}
-            title="Reset Camera (F)"
-          >
-            <Compass size={11} /> Reset
-          </button>
-          <button
-            className={`cam-btn ${theme === 'blueprint' ? 'active' : ''}`}
-            onClick={() => setTheme((t) => (t === 'daylight' ? 'blueprint' : 'daylight'))}
-            title="Toggle Daylight / Blueprint Theme (T)"
-          >
-            {theme === 'blueprint' ? 'Daylight' : 'Blueprint'}
-          </button>
-          <button
-            className="cam-btn"
-            style={{ flex: '0 0 34px' }}
-            onClick={() => {
-              simRef.current?.resetWorld();
-              setSelection(null);
-              selectionRef.current = null;
-              setInspector(null);
-              rendererRef.current?.setSelection(null);
-              rendererRef.current?.resetCamera();
-              refreshUI();
-            }}
-            title="Reset starter city"
-            aria-label="Reset city"
-          >
-            <RotateCcw size={10} />
-          </button>
-        </div>
-      </aside>
+      {/* Zone 5: Bottom-Right Minimap, Data Lenses & Camera */}
+      <MinimapAndLensDock
+        sim={simRef.current}
+        lens={dataLens}
+        theme={theme}
+        version={minimapTick}
+        getCam={getCam}
+        onPanWorld={(wx, wz) => rendererRef.current?.panToWorld(wx, wz)}
+        onSetLens={setDataLens}
+        onResetCity={() => {
+          simRef.current?.resetWorld();
+          setSelection(null);
+          selectionRef.current = null;
+          setInspector(null);
+          rendererRef.current?.setSelection(null);
+          rendererRef.current?.resetCamera();
+          refreshUI();
+        }}
+        onToggleBlueprint={() => setTheme((t) => (t === 'daylight' ? 'blueprint' : 'daylight'))}
+        onResetCamera={() => rendererRef.current?.resetCamera()}
+      />
 
       {/* Ghost Placement Tooltip (one-line reason when blocked, cost when valid) */}
       {hoverInfo && activeTool !== 'select' && (

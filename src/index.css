@@ -27,21 +27,22 @@ body,
   height: 100vh;
   overflow: hidden;
 
-  /* Floating Dark-Slate Translucent Matte UI (Default & Blueprint) */
-  --hud-bg: rgba(24, 32, 42, 0.90);
-  --hud-bg-strong: rgba(20, 27, 36, 0.95);
+  /* Dark-Slate Floating Matte HUD Design System */
+  --hud-bg: rgba(22, 30, 39, 0.90);
+  --hud-bg-strong: rgba(18, 25, 33, 0.95);
   --hud-border: rgba(255, 255, 255, 0.12);
   --hud-divider: rgba(255, 255, 255, 0.10);
   --hud-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
-  --hud-text: #eef3f8;
-  --hud-muted: #98a6b5;
+  --hud-text: #F1F5F9;
+  --hud-muted: #94A3B8;
   --hud-chip: rgba(255, 255, 255, 0.06);
   --hud-chip-hover: rgba(255, 255, 255, 0.13);
-  --accent: #f59e0b;
-  --accent-bg: rgba(245, 158, 11, 0.18);
-  --ok: #34d399;
-  --warn: #fbbf24;
-  --bad: #f87171;
+  --accent: #FBBF24;
+  --accent-bg: rgba(251, 191, 36, 0.18);
+  --ok: #34D399;
+  --warn: #FBBF24;
+  --flow: #38BDF8;
+  --bad: #F87171;
 }
 
 .app-root.theme-blueprint {
@@ -84,17 +85,200 @@ body,
   font-size: 10px;
 }
 
-/* Floating translucent dark-slate panel with 1px hairline border and subtle elevation shadow */
+/* Floating translucent dark-slate panel with subtle matte blur & elevation */
 .hud-panel {
   position: fixed;
   z-index: 20;
   background: var(--hud-bg);
   border: 1px solid var(--hud-border);
   box-shadow: var(--hud-shadow);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
   color: var(--hud-text);
-  border-radius: 11px;
+  border-radius: 12px;
+}
+
+.c-ok { color: var(--ok); }
+.c-power { color: var(--warn); }
+.c-flow { color: var(--flow); }
+.c-alert { color: var(--bad); }
+
+/* ===== 1. TOP-LEFT: TopTelemetryBar (14px margin) ===== */
+.hud-top-left {
+  top: 14px;
+  left: 14px;
+  height: 44px;
+  display: flex;
+  align-items: center;
+  padding: 0 12px;
+  gap: 0;
+}
+
+.hud-brand {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding-right: 12px;
+  margin-right: 10px;
+  border-right: 1px solid var(--hud-divider);
+  font-weight: 700;
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  color: var(--hud-text);
+  white-space: nowrap;
+}
+
+.tele-cell {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding: 0 10px;
+  white-space: nowrap;
+  cursor: help;
+}
+
+.tele-top {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  line-height: 1.1;
+}
+
+.tele-k {
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: var(--hud-muted);
+}
+
+.tele-val {
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.tele-delta {
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.tele-sub {
+  font-size: 9px;
+  color: var(--hud-muted);
+  line-height: 1.15;
+  margin-top: 2px;
+}
+
+.tele-spark-wrap {
+  display: flex;
+  align-items: center;
+  padding-right: 10px;
+}
+
+.sparkline-svg {
+  display: block;
+}
+
+.tele-divider {
+  width: 1px;
+  height: 24px;
+  background: var(--hud-divider);
+  flex-shrink: 0;
+}
+
+/* ===== 2. TOP-RIGHT: SimClockBar (14px margin) ===== */
+.hud-top-right-stack {
+  position: fixed;
+  top: 14px;
+  right: 14px;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 7px;
+}
+
+.hud-clock-bar {
+  position: relative;
+  height: 44px;
+  display: flex;
+  align-items: center;
+  padding: 0 8px;
+  gap: 8px;
+}
+
+.clock-speed-group {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.clock-btn {
+  height: 28px;
+  min-width: 28px;
+  padding: 0 7px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--hud-chip);
+  border: 1px solid transparent;
+  border-radius: 8px;
+  color: var(--hud-muted);
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 120ms, color 120ms, border-color 120ms;
+}
+
+.clock-btn:hover {
+  background: var(--hud-chip-hover);
+  color: var(--hud-text);
+}
+
+.clock-btn.active {
+  background: var(--accent-bg);
+  border-color: var(--accent);
+  color: var(--hud-text);
+}
+
+.clock-sep {
+  width: 1px;
+  height: 22px;
+  background: var(--hud-divider);
+}
+
+.clock-time {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-right: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--hud-text);
+  white-space: nowrap;
+}
+
+.hud-alert-pill {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 10px;
+  border-radius: 6px;
+  border: 1px solid rgba(248, 113, 113, 0.48);
+  background: rgba(69, 20, 24, 0.90);
+  color: #FCA5A5;
+  font-size: 10px;
+  font-weight: 700;
+  cursor: pointer;
+  box-shadow: var(--hud-shadow);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+
+.hud-alert-pill:hover {
+  background: rgba(94, 25, 30, 0.95);
 }
 
 /* ===== 1. TOP-LEFT: Macro Telemetry (height: 36px) ===== */
@@ -566,201 +750,209 @@ input[type='range']::-webkit-slider-thumb {
   color: var(--bad);
 }
 
-/* ===== 4. BOTTOM-CENTER: Action & Build Dock (height: 56px) ===== */
-.build-dock {
-  bottom: 10px;
+/* ===== 4. BOTTOM-CENTER: BuildDock (16px bottom margin) ===== */
+.hud-build-dock {
+  bottom: 16px;
   left: 50%;
   transform: translateX(-50%);
-  height: 56px;
-  border-radius: 12px;
+  height: 64px;
   display: flex;
   align-items: center;
-  padding: 4px 8px;
+  padding: 5px 8px;
   gap: 4px;
 }
 
-.dock-tabs {
+.dock-cat-col {
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  padding-right: 6px;
+  gap: 3px;
+  padding-right: 7px;
   margin-right: 2px;
   border-right: 1px solid var(--hud-divider);
 }
 
-.dock-tab {
-  height: 21px;
-  padding: 0 7px;
+.dock-cat-pill {
+  height: 23px;
+  padding: 0 8px;
   border-radius: 6px;
   border: 1px solid transparent;
   background: transparent;
   color: var(--hud-muted);
   font-size: 9px;
   font-weight: 700;
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
+  letter-spacing: 0.06em;
   cursor: pointer;
+  transition: background 110ms, color 110ms;
 }
 
-.dock-tab.active {
+.dock-cat-pill:hover {
+  color: var(--hud-text);
+  background: var(--hud-chip);
+}
+
+.dock-cat-pill.active {
   background: var(--hud-chip-hover);
   border-color: var(--hud-border);
   color: var(--hud-text);
 }
 
-.dock-btn {
+.tool-btn {
   position: relative;
-  width: 56px;
-  height: 46px;
+  width: 60px;
+  height: 52px;
   border-radius: 8px;
   border: 1px solid transparent;
-  background: transparent;
+  background: var(--hud-chip);
   color: var(--hud-text);
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 3px;
+  gap: 2px;
+  padding-top: 2px;
   cursor: pointer;
-  transition: background 110ms, border-color 110ms;
+  transition: background 110ms, border-color 110ms, opacity 110ms;
 }
 
-.dock-btn:hover {
+.tool-btn:hover {
   background: var(--hud-chip-hover);
 }
 
-.dock-btn.active {
+.tool-btn.active {
   background: var(--accent-bg);
   border-color: var(--accent);
 }
 
-.dock-btn.danger.active {
-  background: rgba(201, 59, 50, 0.16);
+.tool-btn.danger.active {
+  background: rgba(248, 113, 113, 0.18);
   border-color: var(--bad);
   color: var(--bad);
 }
 
-.dock-btn-label {
-  font-size: 10px;
-  font-weight: 500;
-  line-height: 1;
+.tool-btn.unaffordable {
+  opacity: 0.45;
 }
 
-.dock-hotkey {
+.tool-key-pill {
   position: absolute;
   top: 2px;
   right: 3px;
+  padding: 1px 4px;
+  border-radius: 6px;
+  background: rgba(15, 23, 42, 0.55);
   font-family: var(--font-mono);
   font-size: 8px;
   font-weight: 600;
   color: var(--hud-muted);
+  line-height: 1.1;
+}
+
+.tool-name {
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
   line-height: 1;
 }
 
-.dock-accent-bar {
-  position: absolute;
-  bottom: 0;
-  left: 10px;
-  right: 10px;
-  height: 2px;
-  border-radius: 1px;
-  opacity: 0.85;
+.tool-price {
+  font-size: 8.5px;
+  font-weight: 600;
+  color: var(--ok);
+  line-height: 1;
 }
 
-.dock-sep {
+.tool-price.muted {
+  color: var(--hud-muted);
+}
+
+.tool-accent {
+  position: absolute;
+  bottom: 0;
+  left: 12px;
+  right: 12px;
+  height: 2px;
+  border-radius: 2px;
+  opacity: 0.9;
+}
+
+.dock-v-sep {
   width: 1px;
-  height: 30px;
+  height: 36px;
   background: var(--hud-divider);
   margin: 0 2px;
 }
 
-/* ===== 5. BOTTOM-RIGHT: Data Lenses & Camera (width: 180px) ===== */
-.lens-panel {
-  bottom: 10px;
-  right: 10px;
-  width: 180px;
-  padding: 7px 8px;
+/* ===== 5. BOTTOM-RIGHT: MinimapAndLensDock (16px margin) ===== */
+.hud-minimap-dock {
+  bottom: 16px;
+  right: 16px;
+  width: 222px;
+  padding: 8px;
   display: flex;
   flex-direction: column;
   gap: 6px;
 }
 
-.minimap-canvas {
-  width: 162px;
-  height: 64px;
-  border-radius: 7px;
-  border: 1px solid var(--hud-border);
-  cursor: pointer;
-  display: block;
+.minimap-frame {
+  border-radius: 8px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: #0f172a;
 }
 
-.lens-grid {
+.minimap-canvas-v2 {
+  width: 100%;
+  height: 82px;
+  display: block;
+  cursor: crosshair;
+}
+
+.lens-pill-row {
   display: grid;
   grid-template-columns: repeat(5, 1fr);
   gap: 3px;
 }
 
-.lens-chip {
+.util-pill-row {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 4px;
+}
+
+.micro-pill {
   height: 23px;
   border-radius: 6px;
   border: 1px solid var(--hud-divider);
   background: var(--hud-chip);
   color: var(--hud-muted);
   font-size: 9px;
-  font-weight: 600;
+  font-weight: 700;
+  letter-spacing: 0.04em;
   cursor: pointer;
-  transition: background 110ms, color 110ms;
+  transition: background 110ms, color 110ms, border-color 110ms;
 }
 
-.lens-chip:hover {
+.micro-pill:hover {
   background: var(--hud-chip-hover);
   color: var(--hud-text);
 }
 
-.lens-chip.active {
+.micro-pill.active {
   background: var(--accent-bg);
   border-color: var(--accent);
   color: var(--hud-text);
 }
 
-.cam-row {
-  display: flex;
-  gap: 3px;
-}
-
-.cam-btn {
-  flex: 1;
-  height: 23px;
-  border-radius: 6px;
-  border: 1px solid var(--hud-divider);
-  background: transparent;
-  color: var(--hud-muted);
-  font-size: 9px;
-  font-weight: 600;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 3px;
-  cursor: pointer;
-}
-
-.cam-btn:hover {
-  background: var(--hud-chip-hover);
-  color: var(--hud-text);
-}
-
-.cam-btn.active {
-  background: var(--hud-chip-hover);
-  border-color: var(--hud-border);
+.micro-pill.util {
   color: var(--hud-text);
 }
 
 /* ===== Left Data-Lens Legend (shown only when Lens != 'none') ===== */
 .lens-legend {
-  top: 56px;
-  left: 10px;
-  width: 210px;
-  padding: 9px 10px;
+  top: 68px;
+  left: 14px;
+  width: 214px;
+  padding: 10px 11px;
   display: flex;
   flex-direction: column;
   gap: 7px;
