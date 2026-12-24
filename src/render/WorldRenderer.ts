@@ -16,6 +16,7 @@ import {
   type Vehicle,
   type VisualTheme,
 } from '../engine/types';
+import { buildDioramaEnvironment, type DioramaEnvironment } from './environmentBuilder';
 import {
   BLUEPRINT_PALETTE,
   DAYLIGHT_PALETTE,
@@ -87,17 +88,9 @@ export class WorldRenderer {
   private selectionGroup = new THREE.Group();
   private ghostGroup = new THREE.Group();
 
-  // Cached environment meshes for instant theme/lens recoloring
-  private groundMat!: THREE.MeshStandardMaterial;
-  private edgeMat!: THREE.MeshStandardMaterial;
-  private bankMat!: THREE.MeshStandardMaterial;
-  private waterMat!: THREE.MeshStandardMaterial;
-  private mountainMat!: THREE.MeshStandardMaterial;
-  private outerGroundMat!: THREE.MeshStandardMaterial;
-  private outerPineMat!: THREE.MeshStandardMaterial;
-  private outerTrunkMat!: THREE.MeshStandardMaterial;
+  // Cached environment diorama bundle for instant theme/lens recoloring
+  private dioramaEnv!: DioramaEnvironment;
   private gridHelper!: THREE.GridHelper;
-  private riverGroup = new THREE.Group();
   private heatMesh!: THREE.Mesh;
   private heatColors!: Float32Array;
   private powerLinesGroup = new THREE.Group();
@@ -127,15 +120,15 @@ export class WorldRenderer {
   private lastTerrainVersion = -1;
   private lastLensRebuildKey = '';
 
-  // Camera inertia state (slightly lower architectural tilt so distant mountains frame horizon!)
-  private camTarget = new THREE.Vector3(0, 0.2, 1.0);
-  private camGoalTarget = new THREE.Vector3(0, 0.2, 1.0);
+  // Camera inertia state (balanced isometric tilt showing hills/mountains framing the city)
+  private camTarget = new THREE.Vector3(0, 0.3, 0.5);
+  private camGoalTarget = new THREE.Vector3(0, 0.3, 0.5);
   private camTheta = Math.PI * 0.23;
   private camGoalTheta = Math.PI * 0.23;
-  private camPhi = 0.92; // lower elevation angle shows distant mountain horizon
-  private camGoalPhi = 0.92;
-  private camDist = 42;
-  private camGoalDist = 42;
+  private camPhi = 0.97; // lower elevation angle shows distant mountain horizon
+  private camGoalPhi = 0.97;
+  private camDist = 47;
+  private camGoalDist = 47;
 
   // Input state
   private keys = new Set<string>();
@@ -178,7 +171,7 @@ export class WorldRenderer {
 
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(DAYLIGHT_PALETTE.bg);
-    this.scene.fog = new THREE.Fog(DAYLIGHT_PALETTE.fog, 58, 142);
+    this.scene.fog = new THREE.Fog(DAYLIGHT_PALETTE.fog, 62, 158);
 
     const w = container.clientWidth || window.innerWidth;
     const h = container.clientHeight || window.innerHeight;
@@ -193,26 +186,26 @@ export class WorldRenderer {
     this.renderer.toneMappingExposure = 1.06;
     container.appendChild(this.renderer.domElement);
 
-    // Grounded daylight architectural lighting rig (strong crisp key sun for readable cast shadows)
-    this.hemiLight = new THREE.HemisphereLight(0xf3f8ff, 0x8b867b, 0.72);
+    // Sunlit golden-daylight diorama lighting rig (sky/meadow bounce + tight city shadow frustum)
+    this.hemiLight = new THREE.HemisphereLight(0xdceeff, 0x5e6b4f, 0.78);
     this.scene.add(this.hemiLight);
 
-    this.sunLight = new THREE.DirectionalLight(0xfff4e2, 1.72);
-    this.sunLight.position.set(32, 36, 26);
+    this.sunLight = new THREE.DirectionalLight(0xfff2d6, 2.02);
+    this.sunLight.position.set(34, 42, 28);
     this.sunLight.castShadow = true;
     this.sunLight.shadow.mapSize.set(2048, 2048);
-    this.sunLight.shadow.camera.near = 10;
-    this.sunLight.shadow.camera.far = 120;
-    const s = 29;
+    this.sunLight.shadow.camera.near = 12;
+    this.sunLight.shadow.camera.far = 115;
+    const s = 30;
     this.sunLight.shadow.camera.left = -s;
     this.sunLight.shadow.camera.right = s;
     this.sunLight.shadow.camera.top = s;
     this.sunLight.shadow.camera.bottom = -s;
-    this.sunLight.shadow.bias = -0.0003;
-    this.sunLight.shadow.normalBias = 0.03;
+    this.sunLight.shadow.bias = -0.00035;
+    this.sunLight.shadow.normalBias = 0.025;
     this.scene.add(this.sunLight);
 
-    this.rimLight = new THREE.DirectionalLight(0xbed8f2, 0.3);
+    this.rimLight = new THREE.DirectionalLight(0xc6def4, 0.28);
     this.rimLight.position.set(-28, 16, -24);
     this.scene.add(this.rimLight);
 
@@ -319,10 +312,10 @@ export class WorldRenderer {
   }
 
   resetCamera(): void {
-    this.camGoalTarget.set(0, 0.2, 1.0);
+    this.camGoalTarget.set(0, 0.3, 0.5);
     this.camGoalTheta = Math.PI * 0.23;
-    this.camGoalPhi = 0.92;
-    this.camGoalDist = 42;
+    this.camGoalPhi = 0.97;
+    this.camGoalDist = 47;
   }
 
   focusTile(x: number, z: number): void {
@@ -339,45 +332,43 @@ export class WorldRenderer {
   private applyAtmosphere(): void {
     const pal = this.getActivePalette();
     this.scene.background = new THREE.Color(pal.bg);
-    this.scene.fog = new THREE.Fog(pal.fog, 54, 134);
-
-    this.groundMat.color.setHex(pal.ground);
-    this.edgeMat.color.setHex(pal.groundEdge);
-    this.outerGroundMat.color.setHex(pal.groundEdge);
-    this.bankMat.color.setHex(pal.bank);
-    this.waterMat.color.setHex(pal.water);
-    this.mountainMat.color.setHex(pal.mountain);
-    this.outerPineMat.color.setHex(this.dataLens !== 'none' ? 0x8f949a : this.theme === 'blueprint' ? 0x224a42 : 0x5c7c5e);
-    this.outerTrunkMat.color.setHex(this.dataLens !== 'none' ? 0x767b81 : 0x6b5b4a);
+    this.scene.fog = new THREE.Fog(pal.fog, 62, 158);
+    this.dioramaEnv.updatePalette(pal, this.theme, this.dataLens !== 'none');
 
     if (this.theme === 'blueprint' && this.dataLens === 'none') {
-      this.sunLight.intensity = 1.05;
+      this.sunLight.intensity = 1.08;
       this.sunLight.color.setHex(0xcbe2f7);
-      this.hemiLight.intensity = 0.7;
+      this.hemiLight.intensity = 0.72;
       this.hemiLight.color.setHex(0x88b4e0);
       this.hemiLight.groundColor.setHex(0x162435);
       this.smokeMat.color.setHex(0x527391);
     } else if (this.dataLens !== 'none') {
-      this.sunLight.intensity = 1.15;
+      this.sunLight.intensity = 1.18;
       this.sunLight.color.setHex(0xffffff);
       this.hemiLight.intensity = 0.96;
       this.hemiLight.color.setHex(0xf4f5f7);
       this.hemiLight.groundColor.setHex(0xa8aeb5);
       this.smokeMat.color.setHex(0x9ca2a8);
     } else {
-      this.sunLight.intensity = 1.72;
-      this.sunLight.color.setHex(0xfff4e2);
-      this.hemiLight.intensity = 0.72;
-      this.hemiLight.color.setHex(0xf3f8ff);
-      this.hemiLight.groundColor.setHex(0x8b867b);
-      this.smokeMat.color.setHex(0xc8cfd6);
+      this.sunLight.intensity = 2.02;
+      this.sunLight.color.setHex(0xfff2d6);
+      this.hemiLight.intensity = 0.78;
+      this.hemiLight.color.setHex(0xdceeff);
+      this.hemiLight.groundColor.setHex(0x5e6b4f);
+      this.smokeMat.color.setHex(0xcfd5dc);
     }
     this.rebuildGridHelper(pal.gridLine);
   }
 
   private rebuildGridHelper(colorHex: number): void {
     const visible = this.tool !== 'select' || this.theme === 'blueprint';
-    if (this.gridHelper) this.envGroup.remove(this.gridHelper);
+    if (this.gridHelper) {
+      this.envGroup.remove(this.gridHelper);
+      this.gridHelper.geometry.dispose();
+      const gm = this.gridHelper.material;
+      if (Array.isArray(gm)) gm.forEach((m) => m.dispose());
+      else gm.dispose();
+    }
     this.gridHelper = new THREE.GridHelper(GRID_SIZE * CELL_SIZE, GRID_SIZE, colorHex, colorHex);
     this.gridHelper.position.y = 0.015;
     const mats = Array.isArray(this.gridHelper.material) ? this.gridHelper.material : [this.gridHelper.material];
@@ -391,130 +382,8 @@ export class WorldRenderer {
 
   private buildEnvironment(): void {
     const pal = this.getActivePalette();
-
-    // Expansive calm outer horizon plane sitting strictly BELOW river water (-0.34)
-    this.outerGroundMat = new THREE.MeshStandardMaterial({ color: pal.groundEdge, roughness: 0.96, metalness: 0.0 });
-    const outer = new THREE.Mesh(new THREE.PlaneGeometry(310, 310), this.outerGroundMat);
-    outer.rotation.x = -Math.PI / 2;
-    outer.position.y = -0.34;
-    outer.receiveShadow = true;
-    this.envGroup.add(outer);
-
-    // Individual land slab tiles (top at y = 0.0, leaving a carved recessed river channel!)
-    this.groundMat = new THREE.MeshStandardMaterial({ color: pal.ground, roughness: 0.9, metalness: 0.0 });
-    this.edgeMat = new THREE.MeshStandardMaterial({ color: pal.groundEdge, roughness: 0.94, metalness: 0.0 });
-    this.bankMat = new THREE.MeshStandardMaterial({ color: pal.bank, roughness: 0.86, metalness: 0.04 });
-    const landGeom = new THREE.BoxGeometry(CELL_SIZE + 0.01, 0.34, CELL_SIZE + 0.01);
-
-    const landTiles = this.sim.tiles.filter((t) => t.terrain === 'land');
-    const inst = new THREE.InstancedMesh(landGeom, this.groundMat, landTiles.length);
-    inst.receiveShadow = true;
-    inst.castShadow = false;
-    const dummy = new THREE.Object3D();
-    landTiles.forEach((t, i) => {
-      dummy.position.set(this.sim.tileToWorldX(t.x), -0.17, this.sim.tileToWorldZ(t.z));
-      dummy.updateMatrix();
-      inst.setMatrixAt(i, dummy.matrix);
-    });
-    inst.instanceMatrix.needsUpdate = true;
-    this.envGroup.add(inst);
-
-    // Crisp recessed blue river water strictly inside water tiles + narrow north/south channel extensions!
-    this.waterMat = new THREE.MeshStandardMaterial({
-      color: pal.water,
-      roughness: 0.22,
-      metalness: 0.16,
-    });
-    this.envGroup.add(this.riverGroup);
-    const waterTileGeom = new THREE.PlaneGeometry(CELL_SIZE + 0.06, CELL_SIZE + 0.06);
-    waterTileGeom.rotateX(-Math.PI / 2);
-    const bankGeo = new THREE.BoxGeometry(0.18, 0.28, CELL_SIZE + 0.04);
-
-    for (const t of this.sim.tiles) {
-      if (t.terrain !== 'water') continue;
-      const wx = this.sim.tileToWorldX(t.x);
-      const wz = this.sim.tileToWorldZ(t.z);
-
-      const wm = new THREE.Mesh(waterTileGeom, this.waterMat);
-      wm.position.set(wx, -0.2, wz);
-      wm.receiveShadow = true;
-      this.riverGroup.add(wm);
-
-      const left = this.sim.getTile(t.x - 1, t.z);
-      const right = this.sim.getTile(t.x + 1, t.z);
-      if (left && left.terrain === 'land') {
-        const b = new THREE.Mesh(bankGeo, this.bankMat);
-        b.position.set(wx - CELL_SIZE / 2, -0.13, wz);
-        b.receiveShadow = true;
-        this.envGroup.add(b);
-      }
-      if (right && right.terrain === 'land') {
-        const b = new THREE.Mesh(bankGeo, this.bankMat);
-        b.position.set(wx + CELL_SIZE / 2, -0.13, wz);
-        b.receiveShadow = true;
-        this.envGroup.add(b);
-      }
-    }
-
-    // Narrow north & south river channel extensions continuing cleanly toward the horizon mountains
-    const extGeom = new THREE.PlaneGeometry(CELL_SIZE * 2.02, 120);
-    extGeom.rotateX(-Math.PI / 2);
-    const northRiver = new THREE.Mesh(extGeom, this.waterMat);
-    northRiver.position.set(this.sim.tileToWorldX(16.5), -0.2, -HALF_WORLD - 60);
-    this.riverGroup.add(northRiver);
-    const southRiver = new THREE.Mesh(extGeom, this.waterMat);
-    southRiver.position.set(this.sim.tileToWorldX(18.5), -0.2, HALF_WORLD + 60);
-    this.riverGroup.add(southRiver);
-
-    // Subtle river mouth coping along north/south bank margins
-    const outerBankGeom = new THREE.BoxGeometry(0.18, 0.22, 120);
-    for (const [bx, bz] of [
-      [this.sim.tileToWorldX(16) - CELL_SIZE / 2, -HALF_WORLD - 60],
-      [this.sim.tileToWorldX(17) + CELL_SIZE / 2, -HALF_WORLD - 60],
-      [this.sim.tileToWorldX(18) - CELL_SIZE / 2, HALF_WORLD + 60],
-      [this.sim.tileToWorldX(19) + CELL_SIZE / 2, HALF_WORLD + 60],
-    ]) {
-      const ob = new THREE.Mesh(outerBankGeom, this.bankMat);
-      ob.position.set(bx, -0.26, bz);
-      this.envGroup.add(ob);
-    }
-
-    // Distant stepped architectural mountain silhouettes framing the horizon
-    this.mountainMat = new THREE.MeshStandardMaterial({ color: pal.mountain, roughness: 0.96, flatShading: true });
-    const ringCount = 30;
-    for (let i = 0; i < ringCount; i++) {
-      const ang = (i / ringCount) * Math.PI * 2;
-      const rad = 46 + ((i * 17) % 18);
-      const h = 9 + ((i * 11) % 11);
-      const r = 9 + ((i * 7) % 10);
-      const peak = new THREE.Mesh(new THREE.ConeGeometry(r, h, 5 + (i % 3)), this.mountainMat);
-      peak.position.set(Math.cos(ang) * rad, h / 2 - 1.0, Math.sin(ang) * rad);
-      peak.rotation.y = i * 0.7;
-      peak.scale.set(1.55, 1, 1.0);
-      this.envGroup.add(peak);
-    }
-
-    // Matte conifer clusters strictly on dry outer land banks (never inside water channels!)
-    this.outerTrunkMat = new THREE.MeshStandardMaterial({ color: 0x6b5b4a, roughness: 0.95 });
-    this.outerPineMat = new THREE.MeshStandardMaterial({ color: 0x5c7c5e, roughness: 0.9 });
-    for (let i = 0; i < 48; i++) {
-      const side = i % 4;
-      const pos = ((i * 17) % 44) - 22;
-      const off = 26.2 + ((i * 5) % 9);
-      const tx = side === 0 ? pos : side === 1 ? pos : side === 2 ? -off : off;
-      const tz = side === 0 ? -off : side === 1 ? off : pos;
-      // Keep north & south river channels clear of trees!
-      if (tx >= 5.5 && tx <= 18.5 && Math.abs(tz) >= 22) continue;
-      const sc = 0.85 + ((i * 3) % 5) * 0.14;
-      const tr = new THREE.Mesh(new THREE.CylinderGeometry(0.08 * sc, 0.1 * sc, 0.4 * sc, 5), this.outerTrunkMat);
-      tr.position.set(tx, -0.34 + 0.2 * sc, tz);
-      this.envGroup.add(tr);
-      const cn = new THREE.Mesh(new THREE.ConeGeometry(0.42 * sc, 1.05 * sc, 6), this.outerPineMat);
-      cn.position.set(tx, -0.34 + 0.85 * sc, tz);
-      cn.castShadow = true;
-      this.envGroup.add(cn);
-    }
-
+    this.dioramaEnv = buildDioramaEnvironment(this.sim, pal);
+    this.envGroup.add(this.dioramaEnv.group);
     this.rebuildGridHelper(pal.gridLine);
   }
 
@@ -975,8 +844,8 @@ export class WorldRenderer {
       p.mesh.visible = this.dataLens === 'none' || this.dataLens === 'heat';
     }
 
-    // 4. Animate water shimmer softly
-    this.riverGroup.position.y = Math.sin(this.clockSec * 1.1) * 0.015;
+    // 4. Animate river normal waves softly
+    this.dioramaEnv.animateWater(dt, this.clockSec);
 
     // 5. Animate tracer dots along power & OD path arcs
     for (const dot of this.tracerDots) {
@@ -1414,6 +1283,14 @@ export class WorldRenderer {
     dom.removeEventListener('contextmenu', this.onContextMenuBound);
     window.removeEventListener('keydown', this.onKeyDownBound);
     window.removeEventListener('keyup', this.onKeyUpBound);
+    this.dioramaEnv.dispose();
+    this.disposeGroupResources(this.tilesGroup);
+    this.disposeGroupResources(this.vehiclesGroup);
+    this.disposeGroupResources(this.lensGroup);
+    this.disposeGroupResources(this.selectionGroup);
+    this.disposeGroupResources(this.ghostGroup);
+    this.smokeGeom.dispose();
+    this.smokeMat.dispose();
     this.renderer.dispose();
     if (dom.parentNode === this.container) {
       this.container.removeChild(dom);

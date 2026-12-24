@@ -30,13 +30,13 @@ export function Minimap({ sim, lens, theme, version, getCam, onJump }: MinimapPr
     const cw = w / GRID_SIZE;
     const ch = h / GRID_SIZE;
 
-    ctx.fillStyle = theme === 'blueprint' ? '#121d2b' : lens !== 'none' ? '#c8ccd0' : '#d2d8ce';
+    ctx.fillStyle = theme === 'blueprint' ? '#121d2b' : lens !== 'none' ? '#c8ccd0' : '#7A9B59';
     ctx.fillRect(0, 0, w, h);
 
     for (const t of sim.tiles) {
       let col = '';
       if (t.terrain === 'water' && t.kind === 'water') {
-        col = theme === 'blueprint' ? '#173852' : lens !== 'none' ? '#959da5' : '#658fa4';
+        col = theme === 'blueprint' ? '#173852' : lens !== 'none' ? '#959da5' : '#3B82A6';
       } else if (lens === 'flow') {
         col = t.kind === 'road' || t.kind === 'avenue' ? hexToCss(congestionColor(t.congestion)) : t.kind === 'empty' ? '' : '#b0b5bb';
       } else if (lens === 'heat') {

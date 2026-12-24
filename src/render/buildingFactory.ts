@@ -33,29 +33,29 @@ export interface ThemePalette {
 }
 
 export const DAYLIGHT_PALETTE: ThemePalette = {
-  bg: 0xd9e4ee,
-  fog: 0xd9e4ee,
-  ground: 0xd0d6cb,
-  groundEdge: 0xbec3b9,
-  mountain: 0xc2ccd6,
-  water: 0x4f84a1,
-  bank: 0xc2bfb7,
-  gridLine: 0x9aa39a,
+  bg: 0xb9c9ce,
+  fog: 0xb9c9ce,
+  ground: 0x7a9b59,
+  groundEdge: 0x6d8c4f,
+  mountain: 0x8b928d,
+  water: 0x3b82a6,
+  bank: 0x8c9298,
+  gridLine: 0x56703c,
   asphalt: 0x414850,
   avenue: 0x343b43,
-  curb: 0xd8d5ce,
-  laneMark: 0xebecea,
-  bridgeDeck: 0xc9c6be,
-  concreteLight: 0xe8e4db,
-  concreteMid: 0xcdd3d7,
-  steelDark: 0x5c6670,
-  glass: 0x317fa0,
-  resAccent: 0xd87434,
+  curb: 0xd4d6d2,
+  laneMark: 0xf0f2ee,
+  bridgeDeck: 0xc2c6c8,
+  concreteLight: 0xebe6dc,
+  concreteMid: 0xd0d4d7,
+  steelDark: 0x57616b,
+  glass: 0x3484a6,
+  resAccent: 0xd97434,
   comAccent: 0x2c8bb0,
-  indAccent: 0xc88a2e,
-  parkGrass: 0x8ea97d,
-  treeDark: 0x4d7350,
-  treeLight: 0x6b9366,
+  indAccent: 0xc98b2e,
+  parkGrass: 0x7ba457,
+  treeDark: 0x3d663a,
+  treeLight: 0x69964e,
   gasAccent: 0xe08b26,
   solarPanel: 0x225a75,
   subAccent: 0xdda825,
@@ -285,21 +285,62 @@ export function buildRoadTileMesh(
   const curbW = isAvenue ? 1.76 : 1.38;
   const deckY = 0.03;
 
-  // Bridge substructure over water
+  // Bridge substructure over water (arched concrete deck, spandrel ribs, guardrails & river piers)
   if (isBridge) {
-    // Deck slab + side concrete parapets
-    addBox(group, CELL_SIZE + 0.02, 0.14, curbW + 0.06, 0, -0.02, 0, curbMat, true, true);
-    const hasEW = (neighborMask & 2) !== 0 || (neighborMask & 8) !== 0;
-    if (hasEW) {
-      addBox(group, CELL_SIZE, 0.18, 0.07, 0, 0.12, -curbW / 2, steelMat, true, false);
-      addBox(group, CELL_SIZE, 0.18, 0.07, 0, 0.12, curbW / 2, steelMat, true, false);
-      // Piers descending into water
-      addBox(group, 0.22, 0.55, curbW * 0.82, 0, -0.34, 0, curbMat, true, true);
-    } else {
-      addBox(group, 0.07, 0.18, CELL_SIZE, -curbW / 2, 0.12, 0, steelMat, true, false);
-      addBox(group, 0.07, 0.18, CELL_SIZE, curbW / 2, 0.12, 0, steelMat, true, false);
-      addBox(group, curbW * 0.82, 0.55, 0.22, 0, -0.34, 0, curbMat, true, true);
+    const hasEW = (neighborMask & 2) !== 0 || (neighborMask & 8) !== 0 || ((neighborMask & 5) === 0);
+    const bridgeSub = new THREE.Group();
+    if (!hasEW) {
+      bridgeSub.rotation.y = Math.PI / 2;
     }
+
+    // Concrete bridge deck slab + raised stone side curbs
+    addBox(bridgeSub, CELL_SIZE + 0.04, 0.12, curbW + 0.14, 0, -0.04, 0, curbMat, true, true);
+    addBox(bridgeSub, CELL_SIZE + 0.04, 0.09, 0.1, 0, 0.065, -(curbW / 2 + 0.02), curbMat, true, true);
+    addBox(bridgeSub, CELL_SIZE + 0.04, 0.09, 0.1, 0, 0.065, curbW / 2 + 0.02, curbMat, true, true);
+
+    // Steel side guardrails + vertical handrail stanchions
+    for (const sideZ of [-(curbW / 2 + 0.03), curbW / 2 + 0.03]) {
+      addBox(bridgeSub, CELL_SIZE + 0.02, 0.04, 0.05, 0, 0.21, sideZ, steelMat, true, false);
+      addBox(bridgeSub, CELL_SIZE + 0.02, 0.03, 0.04, 0, 0.14, sideZ, steelMat, true, false);
+      for (const px of [-0.78, -0.26, 0.26, 0.78]) {
+        addBox(bridgeSub, 0.05, 0.14, 0.05, px, 0.14, sideZ, steelMat, true, false);
+      }
+    }
+
+    // Arched concrete underside ribs along front & back bridge faces
+    const archSpanSegs = 6;
+    const archZOffsets = [-(curbW * 0.41), curbW * 0.41];
+    for (let i = 0; i < archSpanSegs; i++) {
+      const u0 = -1 + (i * 2) / archSpanSegs;
+      const u1 = -1 + ((i + 1) * 2) / archSpanSegs;
+      const um = (u0 + u1) * 0.5;
+      const x0 = u0 * 0.94;
+      const x1 = u1 * 0.94;
+      const y0 = -0.09 - 0.23 * u0 * u0;
+      const y1 = -0.09 - 0.23 * u1 * u1;
+      const segLen = Math.hypot(x1 - x0, y1 - y0) + 0.03;
+      const segTilt = Math.atan2(y1 - y0, x1 - x0);
+      const xm = (x0 + x1) * 0.5;
+      const ym = (y0 + y1) * 0.5;
+      for (const rz of archZOffsets) {
+        const rib = addBox(bridgeSub, segLen, 0.09, 0.13, xm, ym, rz, curbMat, true, true);
+        rib.rotation.z = segTilt;
+      }
+      if (i === 1 || i === archSpanSegs - 2) {
+        const hStrut = Math.max(0.08, 0.03 + 0.23 * um * um);
+        for (const rz of archZOffsets) {
+          addBox(bridgeSub, 0.08, hStrut, 0.1, xm, -0.06 - hStrut * 0.5, rz, steelMat, true, false);
+        }
+      }
+    }
+
+    // Twin concrete support piers + waterline footings descending into river bed
+    for (const pierX of [-0.94, 0.94]) {
+      addBox(bridgeSub, 0.18, 0.62, curbW * 0.88, pierX, -0.39, 0, curbMat, true, true);
+      addBox(bridgeSub, 0.26, 0.16, curbW * 0.96, pierX, -0.58, 0, steelMat, true, true);
+    }
+
+    group.add(bridgeSub);
   } else {
     // Crisp curb plinth at tile center
     addBox(group, curbW, 0.05, curbW, 0, 0.025, 0, curbMat, false, true);
