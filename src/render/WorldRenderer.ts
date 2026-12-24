@@ -13,9 +13,9 @@ import {
   type SimSpeed,
   type TileKind,
   type ToolId,
-  type Vehicle,
   type VisualTheme,
 } from '../engine/types';
+import { AmbientLifeController } from './AmbientLifeController';
 import { buildDioramaEnvironment, type DioramaEnvironment } from './environmentBuilder';
 import {
   BLUEPRINT_PALETTE,
@@ -30,7 +30,7 @@ import {
   valueColor,
   type ThemePalette,
   type TileMeshBundle,
-} from './buildingFactory';
+} from './StructureFactory';
 
 export interface RendererCallbacks {
   onSelect: (target: SelectionTarget) => void;
@@ -44,22 +44,6 @@ export interface RendererCallbacks {
     totalCost: number;
   } | null) => void;
   onTelemetryTick: () => void;
-}
-
-interface SmokePuff {
-  mesh: THREE.Mesh;
-  anchor: THREE.Vector3;
-  age: number;
-  life: number;
-  driftX: number;
-  driftZ: number;
-}
-
-interface VehicleVisual {
-  group: THREE.Group;
-  brakeMat: THREE.MeshBasicMaterial;
-  bodyMat: THREE.MeshStandardMaterial;
-  vehicleId: number;
 }
 
 function clamp(v: number, lo: number, hi: number): number {
@@ -82,14 +66,13 @@ export class WorldRenderer {
   // World groups
   private envGroup = new THREE.Group();
   private tilesGroup = new THREE.Group();
-  private vehiclesGroup = new THREE.Group();
-  private smokeGroup = new THREE.Group();
   private lensGroup = new THREE.Group();
   private selectionGroup = new THREE.Group();
   private ghostGroup = new THREE.Group();
 
-  // Cached environment diorama bundle for instant theme/lens recoloring
+  // Cached environment diorama & instanced living motion controllers
   private dioramaEnv!: DioramaEnvironment;
+  private ambient!: AmbientLifeController;
   private gridHelper!: THREE.GridHelper;
   private heatMesh!: THREE.Mesh;
   private heatColors!: Float32Array;
@@ -98,12 +81,8 @@ export class WorldRenderer {
   private coverageRingsGroup = new THREE.Group();
   private tracerDots: Array<{ mesh: THREE.Mesh; curve: THREE.QuadraticBezierCurve3; phase: number; speed: number }> = [];
 
-  // Tile & vehicle pools
+  // Tile bundles
   private tileBundles: Array<TileMeshBundle | null> = new Array(GRID_SIZE * GRID_SIZE).fill(null);
-  private vehicleVisuals = new Map<number, VehicleVisual>();
-  private smokePuffs: SmokePuff[] = [];
-  private smokeGeom = new THREE.DodecahedronGeometry(0.18, 0);
-  private smokeMat = new THREE.MeshBasicMaterial({ color: 0xbac1c9, transparent: true, opacity: 0.34, depthWrite: false });
 
   // Selection gizmo
   private selectionBracket!: THREE.Group;
@@ -211,8 +190,6 @@ export class WorldRenderer {
 
     this.scene.add(this.envGroup);
     this.scene.add(this.tilesGroup);
-    this.scene.add(this.vehiclesGroup);
-    this.scene.add(this.smokeGroup);
     this.scene.add(this.lensGroup);
     this.scene.add(this.selectionGroup);
     this.scene.add(this.ghostGroup);
@@ -222,6 +199,8 @@ export class WorldRenderer {
     this.lensGroup.add(this.coverageRingsGroup);
 
     this.buildEnvironment();
+    this.ambient = new AmbientLifeController(this.sim, this.getActivePalette());
+    this.scene.add(this.ambient.group);
     this.buildHeatPlane();
     this.buildSelectionGizmo();
     this.rebuildAllTiles();
@@ -282,7 +261,6 @@ export class WorldRenderer {
     this.applyAtmosphere();
     this.updateLensColorsImmediate();
     this.rebuildLensOverlays(true);
-    this.refreshVehicleColors();
   }
 
   setTheme(theme: VisualTheme): void {
@@ -291,19 +269,6 @@ export class WorldRenderer {
     this.applyAtmosphere();
     this.updateLensColorsImmediate();
     this.gridHelper.visible = this.tool !== 'select' || this.theme === 'blueprint';
-    this.refreshVehicleColors();
-  }
-
-  private refreshVehicleColors(): void {
-    const isDark = this.theme === 'blueprint' && this.dataLens === 'none';
-    for (const v of this.sim.vehicles) {
-      const vis = this.vehicleVisuals.get(v.id);
-      if (!vis) continue;
-      const col = this.dataLens === 'flow'
-        ? (v.stoppedAtSignal || v.speed < 0.35 ? 0xef4444 : 0x22c55e)
-        : isDark ? 0x9fc2e3 : v.colorHex;
-      vis.bodyMat.color.setHex(col);
-    }
   }
 
   setSelection(selection: SelectionTarget): void {
@@ -334,6 +299,7 @@ export class WorldRenderer {
     this.scene.background = new THREE.Color(pal.bg);
     this.scene.fog = new THREE.Fog(pal.fog, 62, 158);
     this.dioramaEnv.updatePalette(pal, this.theme, this.dataLens !== 'none');
+    this.ambient.updateAtmosphere(pal, this.theme, this.dataLens);
 
     if (this.theme === 'blueprint' && this.dataLens === 'none') {
       this.sunLight.intensity = 1.08;
@@ -341,21 +307,18 @@ export class WorldRenderer {
       this.hemiLight.intensity = 0.72;
       this.hemiLight.color.setHex(0x88b4e0);
       this.hemiLight.groundColor.setHex(0x162435);
-      this.smokeMat.color.setHex(0x527391);
     } else if (this.dataLens !== 'none') {
       this.sunLight.intensity = 1.18;
       this.sunLight.color.setHex(0xffffff);
       this.hemiLight.intensity = 0.96;
       this.hemiLight.color.setHex(0xf4f5f7);
       this.hemiLight.groundColor.setHex(0xa8aeb5);
-      this.smokeMat.color.setHex(0x9ca2a8);
     } else {
       this.sunLight.intensity = 2.02;
       this.sunLight.color.setHex(0xfff2d6);
       this.hemiLight.intensity = 0.78;
       this.hemiLight.color.setHex(0xdceeff);
       this.hemiLight.groundColor.setHex(0x5e6b4f);
-      this.smokeMat.color.setHex(0xcfd5dc);
     }
     this.rebuildGridHelper(pal.gridLine);
   }
@@ -447,11 +410,6 @@ export class WorldRenderer {
     this.selectionGroup.add(this.selectionRing);
   }
 
-  private clearSmoke(): void {
-    for (const s of this.smokePuffs) this.smokeGroup.remove(s.mesh);
-    this.smokePuffs = [];
-  }
-
   private disposeGroupResources(obj: THREE.Object3D): void {
     obj.traverse((child) => {
       if (child instanceof THREE.Mesh || child instanceof THREE.Line || child instanceof THREE.LineSegments) {
@@ -473,10 +431,10 @@ export class WorldRenderer {
         this.tileBundles[i] = null;
       }
     }
-    this.clearSmoke();
 
     const palette = this.getActivePalette();
     const isLensMode = this.dataLens !== 'none';
+    const emitters: Array<{ anchor: THREE.Vector3; age: number; life: number; driftX: number; driftZ: number }> = [];
 
     for (const tile of this.sim.tiles) {
       if (tile.kind === 'empty' || tile.kind === 'water') continue;
@@ -493,29 +451,28 @@ export class WorldRenderer {
       this.tilesGroup.add(bundle.group);
       this.tileBundles[tile.index] = bundle;
 
-      // Seed subtle rising smoke puffs on gas turbine & industrial chimneys
-      if (bundle.smokeAnchors.length > 0 && this.theme !== 'blueprint') {
+      // Seed pooled smoke emitters for gas turbine & industrial stacks
+      if (bundle.smokeAnchors.length > 0) {
         for (const localAnchor of bundle.smokeAnchors) {
           const worldAnchor = localAnchor.clone();
           worldAnchor.applyAxisAngle(new THREE.Vector3(0, 1, 0), bundle.group.rotation.y);
           worldAnchor.add(bundle.group.position);
           for (let p = 0; p < 3; p++) {
-            const m = new THREE.Mesh(this.smokeGeom, this.smokeMat);
-            m.position.copy(worldAnchor);
-            this.smokeGroup.add(m);
-            this.smokePuffs.push({
-              mesh: m,
+            emitters.push({
               anchor: worldAnchor,
               age: (p / 3) * 2.8,
               life: 2.8,
-              driftX: 0.45 + Math.random() * 0.25,
-              driftZ: -0.25 + (Math.random() - 0.5) * 0.2,
+              driftX: 0.42 + ((tile.x * 7 + p * 3) % 5) * 0.05,
+              driftZ: -0.22 + (((tile.z * 5 + p) % 5) - 2) * 0.04,
             });
           }
         }
       }
     }
 
+    this.ambient.syncSmokeEmitters(emitters);
+    this.ambient.rebuildPowerCorridor(palette);
+    this.ambient.updateAtmosphere(palette, this.theme, this.dataLens);
     this.lastTerrainVersion = this.sim.terrainVersion;
     this.updateLensColorsImmediate();
   }
@@ -753,8 +710,9 @@ export class WorldRenderer {
   }
 
   private updateDynamicSignalsAndVehicles(alpha: number, dt: number): void {
-    // 1. Update live traffic signal bulbs & alert beacons
+    // 1. Update live traffic signal bulbs, emissive turbine vents & alert beacons
     const pulse = 0.65 + 0.35 * Math.sin(this.clockSec * 5.2);
+    const ventGlow = this.dataLens === 'none' ? 0.58 + 0.22 * Math.sin(this.clockSec * 3.1) : 0;
     for (const tile of this.sim.tiles) {
       const b = this.tileBundles[tile.index];
       if (!b) continue;
@@ -764,6 +722,10 @@ export class WorldRenderer {
         const ewCol = p === 'ew_green' ? 0x22c55e : p === 'ew_amber' ? 0xf59e0b : 0xef4444;
         for (const m of b.nsBulbMats) m.color.setHex(nsCol);
         for (const m of b.ewBulbMats) m.color.setHex(ewCol);
+      }
+      if (b.emissiveVentMats.length > 0) {
+        const intensity = tile.powered ? ventGlow * (tile.dispatchPct / 100) : 0;
+        for (const vm of b.emissiveVentMats) vm.emissiveIntensity = intensity;
       }
       if (b.beaconMesh && b.beaconMat) {
         if (tile.alert) {
@@ -783,30 +745,18 @@ export class WorldRenderer {
       }
     }
 
-    // 2. Sync and smoothly interpolate vehicle meshes at full 60-144 FPS
-    const liveIds = new Set<number>();
-    for (const v of this.sim.vehicles) {
-      liveIds.add(v.id);
-      let vis = this.vehicleVisuals.get(v.id);
-      if (!vis) {
-        vis = this.createVehicleVisual(v);
-        this.vehicleVisuals.set(v.id, vis);
-        this.vehiclesGroup.add(vis.group);
-      }
-      const x = v.prevX + (v.x - v.prevX) * alpha;
-      const z = v.prevZ + (v.z - v.prevZ) * alpha;
-      let dYaw = ((v.yaw - v.prevYaw + Math.PI) % (Math.PI * 2)) - Math.PI;
-      if (dYaw < -Math.PI) dYaw += Math.PI * 2;
-      const yaw = v.prevYaw + dYaw * alpha;
+    // 2. Update InstancedMesh road vehicles, spinning turbines, pooled smoke & river barges
+    this.ambient.update(dt, alpha, this.speed, this.dataLens, this.theme);
 
-      vis.group.position.set(x, 0.08, z);
-      vis.group.rotation.y = yaw;
-      vis.brakeMat.color.setHex(v.stoppedAtSignal || v.speed < 0.35 ? 0xff2d20 : 0x551818);
-
-      // Update selected vehicle bracket & animated ground route line
-      if (this.selection?.type === 'vehicle' && this.selection.vehicleId === v.id) {
+    // 3. Update selected vehicle bracket & animated ground route line
+    if (this.selection?.type === 'vehicle') {
+      const selId = this.selection.vehicleId;
+      const v = this.sim.vehicles.find((item) => item.id === selId);
+      if (v) {
+        const vx = v.prevX + (v.x - v.prevX) * alpha;
+        const vz = v.prevZ + (v.z - v.prevZ) * alpha;
         this.selectionBracket.visible = true;
-        this.selectionBracket.position.set(x, 0.05, z);
+        this.selectionBracket.position.set(vx, 0.05, vz);
         if (!this.selectedRouteLine) {
           const pts = v.route.map((idx) => {
             const t = this.sim.tiles[idx];
@@ -818,30 +768,9 @@ export class WorldRenderer {
           );
           this.selectionGroup.add(this.selectedRouteLine);
         }
+      } else {
+        this.selectionBracket.visible = false;
       }
-    }
-
-    // Remove finished vehicles
-    for (const [id, vis] of this.vehicleVisuals) {
-      if (!liveIds.has(id)) {
-        this.vehiclesGroup.remove(vis.group);
-        this.vehicleVisuals.delete(id);
-      }
-    }
-
-    // 3. Animate smoke plumes
-    for (const p of this.smokePuffs) {
-      p.age += dt * (this.speed === 0 ? 0.15 : Math.min(2.5, 0.6 + this.speed * 0.4));
-      if (p.age >= p.life) p.age -= p.life;
-      const u = p.age / p.life;
-      p.mesh.position.set(
-        p.anchor.x + p.driftX * u,
-        p.anchor.y + u * 1.45,
-        p.anchor.z + p.driftZ * u,
-      );
-      const sc = 0.5 + u * 1.65;
-      p.mesh.scale.setScalar(sc);
-      p.mesh.visible = this.dataLens === 'none' || this.dataLens === 'heat';
     }
 
     // 4. Animate river normal waves softly
@@ -853,50 +782,6 @@ export class WorldRenderer {
       const pos = dot.curve.getPoint(dot.phase);
       dot.mesh.position.copy(pos);
     }
-  }
-
-  private createVehicleVisual(v: Vehicle): VehicleVisual {
-    const group = new THREE.Group();
-    const isDark = this.theme === 'blueprint' && this.dataLens === 'none';
-    const bodyCol = this.dataLens === 'flow'
-      ? (v.stoppedAtSignal ? 0xef4444 : 0x22c55e)
-      : isDark ? 0x9fc2e3 : v.colorHex;
-    const bodyMat = new THREE.MeshStandardMaterial({ color: bodyCol, roughness: 0.4, metalness: 0.25 });
-    const glassMat = new THREE.MeshStandardMaterial({ color: 0x22303e, roughness: 0.18, metalness: 0.6 });
-    const brakeMat = new THREE.MeshBasicMaterial({ color: 0x551818 });
-
-    let w = 0.28;
-    let h = 0.16;
-    let len = 0.56;
-    if (v.type === 'van') { w = 0.3; h = 0.24; len = 0.68; }
-    else if (v.type === 'truck') { w = 0.34; h = 0.32; len = 0.92; }
-    else if (v.type === 'bus') { w = 0.34; h = 0.28; len = 1.04; }
-
-    const chassis = new THREE.Mesh(new THREE.BoxGeometry(w, h, len), bodyMat);
-    chassis.position.y = h / 2 + 0.02;
-    chassis.castShadow = true;
-    group.add(chassis);
-
-    if (v.type === 'sedan') {
-      const cabin = new THREE.Mesh(new THREE.BoxGeometry(w * 0.86, 0.12, len * 0.52), glassMat);
-      cabin.position.set(0, h + 0.06, -0.03);
-      group.add(cabin);
-    } else if (v.type === 'truck') {
-      const cab = new THREE.Mesh(new THREE.BoxGeometry(w * 0.96, 0.22, 0.24), glassMat);
-      cab.position.set(0, 0.18, len * 0.36);
-      group.add(cab);
-    } else {
-      const strip = new THREE.Mesh(new THREE.BoxGeometry(w * 1.02, 0.08, len * 0.78), glassMat);
-      strip.position.set(0, h * 0.78, 0.02);
-      group.add(strip);
-    }
-
-    // Rear brake light bar (facing -Z local)
-    const brake = new THREE.Mesh(new THREE.BoxGeometry(w * 0.76, 0.05, 0.03), brakeMat);
-    brake.position.set(0, 0.11, -len / 2 - 0.01);
-    group.add(brake);
-
-    return { group, brakeMat, bodyMat, vehicleId: v.id };
   }
 
   private rebuildGhost(): void {
@@ -1258,13 +1143,6 @@ export class WorldRenderer {
         this.updateLensColorsImmediate();
         this.rebuildLensOverlays(false);
       }
-      // Refresh vehicle color if Flow lens toggled
-      if (this.dataLens === 'flow') {
-        for (const v of this.sim.vehicles) {
-          const vis = this.vehicleVisuals.get(v.id);
-          if (vis) vis.bodyMat.color.setHex(v.stoppedAtSignal || v.speed < 0.35 ? 0xef4444 : 0x22c55e);
-        }
-      }
       this.callbacks.onTelemetryTick();
     }
 
@@ -1284,13 +1162,11 @@ export class WorldRenderer {
     window.removeEventListener('keydown', this.onKeyDownBound);
     window.removeEventListener('keyup', this.onKeyUpBound);
     this.dioramaEnv.dispose();
+    this.ambient.dispose();
     this.disposeGroupResources(this.tilesGroup);
-    this.disposeGroupResources(this.vehiclesGroup);
     this.disposeGroupResources(this.lensGroup);
     this.disposeGroupResources(this.selectionGroup);
     this.disposeGroupResources(this.ghostGroup);
-    this.smokeGeom.dispose();
-    this.smokeMat.dispose();
     this.renderer.dispose();
     if (dom.parentNode === this.container) {
       this.container.removeChild(dom);

@@ -38,7 +38,7 @@ export function riverChannelCenterX(wz: number): number {
 }
 
 /** Compute deterministic elevation of outer hills & carved river corridor */
-function sampleOuterHeight(vx: number, vz: number): number {
+export function sampleOuterHeight(vx: number, vz: number): number {
   const insideCity = Math.abs(vx) < HALF_WORLD - 0.35 && Math.abs(vz) < HALF_WORLD - 0.35;
   if (insideCity) return -1.25;
 
