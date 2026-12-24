@@ -14,8 +14,10 @@ import {
   type ToolId,
   type VisualTheme,
 } from '../engine/types';
+import { soundEngine } from '../audio/SoundEngine';
 import { AmbientLifeController } from './AmbientLifeController';
 import { DataLensController } from './DataLensController';
+import { DaylightController } from './DaylightController';
 import { buildDioramaEnvironment, type DioramaEnvironment } from './environmentBuilder';
 import { PlacementController, type HoverPreviewSummary } from './PlacementController';
 import {
@@ -94,6 +96,7 @@ export class WorldRenderer {
   private ambient!: AmbientLifeController;
   private placement!: PlacementController;
   private dataLensCtrl!: DataLensController;
+  private daylight = new DaylightController();
   private gridHelper!: THREE.GridHelper;
 
   // Tile bundles & tactile FX tracking
@@ -126,8 +129,10 @@ export class WorldRenderer {
   private speed: SimSpeed = 1;
   private dataLens: DataLens = 'none';
   private theme: VisualTheme = 'daylight';
+  private lockMidday = false;
   private selection: SelectionTarget = null;
   private lastTerrainVersion = -1;
+  private prevDragTileKey = '';
 
   // Camera inertia state (balanced isometric tilt showing hills/mountains framing the city)
   private camTarget = new THREE.Vector3(0, 0.3, 0.5);
@@ -316,6 +321,12 @@ export class WorldRenderer {
     this.gridHelper.visible = this.tool !== 'select' || this.theme === 'blueprint';
   }
 
+  setLockMidday(locked: boolean): void {
+    if (this.lockMidday === locked) return;
+    this.lockMidday = locked;
+    this.applyAtmosphere();
+  }
+
   setSelection(selection: SelectionTarget): void {
     this.selection = selection;
     this.updateSelectionGizmo();
@@ -350,21 +361,18 @@ export class WorldRenderer {
     this.scene.fog = new THREE.Fog(pal.fog, 62, 158);
     this.dioramaEnv.setDesaturateMix(pal, this.theme, this.desatMix);
     this.ambient.updateAtmosphere(pal, this.theme, this.dataLens);
-
-    const m = this.desatMix;
-    if (this.theme === 'blueprint') {
-      this.sunLight.intensity = 1.08 + (1.18 - 1.08) * m;
-      this.sunLight.color.setHex(lerpColorHex(0xcbe2f7, 0xffffff, m));
-      this.hemiLight.intensity = 0.72 + (0.96 - 0.72) * m;
-      this.hemiLight.color.setHex(lerpColorHex(0x88b4e0, 0xf4f5f7, m));
-      this.hemiLight.groundColor.setHex(lerpColorHex(0x162435, 0xa8aeb5, m));
-    } else {
-      this.sunLight.intensity = 2.02 + (1.18 - 2.02) * m;
-      this.sunLight.color.setHex(lerpColorHex(0xfff2d6, 0xffffff, m));
-      this.hemiLight.intensity = 0.78 + (0.96 - 0.78) * m;
-      this.hemiLight.color.setHex(lerpColorHex(0xdceeff, 0xf4f5f7, m));
-      this.hemiLight.groundColor.setHex(lerpColorHex(0x5e6b4f, 0xa8aeb5, m));
-    }
+    this.daylight.apply(
+      this.sim.metrics.clockMinutes,
+      this.lockMidday,
+      this.desatMix,
+      this.theme,
+      this.dataLens,
+      this.sunLight,
+      this.hemiLight,
+      this.scene,
+      this.tileBundles,
+      (idx) => this.sim.tiles[idx]?.enabled ?? true,
+    );
     this.rebuildGridHelper(pal.gridLine);
   }
 
@@ -770,9 +778,21 @@ export class WorldRenderer {
       }
     }
 
-    // 8. Animate river normal waves & Data-Lens pulses/tracers
+    // 8. Animate river normal waves, daylight cycle & Data-Lens pulses/tracers
     this.dioramaEnv.animateWater(dt, this.clockSec);
     this.dataLensCtrl.animate(dt, this.clockSec, this.dataLens, this.getActivePalette(), this.tileBundles);
+    this.daylight.apply(
+      this.sim.metrics.clockMinutes,
+      this.lockMidday,
+      this.desatMix,
+      this.theme,
+      this.dataLens,
+      this.sunLight,
+      this.hemiLight,
+      this.scene,
+      this.tileBundles,
+      (idx) => this.sim.tiles[idx]?.enabled ?? true,
+    );
   }
 
   private getTileAtPointer(clientX: number, clientY: number): { x: number; z: number } | null {
@@ -825,8 +845,18 @@ export class WorldRenderer {
       this.getActivePalette(),
     );
     if (!summary) {
+      this.prevDragTileKey = '';
       this.callbacks.onHoverInfo(null);
       return;
+    }
+    if (this.isDraggingBuild) {
+      const k = `${coord.x},${coord.z}`;
+      if (k !== this.prevDragTileKey) {
+        this.prevDragTileKey = k;
+        soundEngine.playDragTick();
+      }
+    } else {
+      this.prevDragTileKey = '';
     }
     this.callbacks.onHoverInfo({
       ...summary,
@@ -861,6 +891,7 @@ export class WorldRenderer {
   }
 
   private handlePointerDown(e: PointerEvent): void {
+    soundEngine.unlock();
     this.lastPointerX = e.clientX;
     this.lastPointerY = e.clientY;
     this.downX = e.clientX;
@@ -906,6 +937,8 @@ export class WorldRenderer {
       this.isDraggingBuild = false;
       this.dragStartTile = null;
       if (applied) {
+        if (this.tool === 'bulldoze') soundEngine.playDemolish();
+        else soundEngine.playPlaceThud();
         this.rebuildAllTiles();
         this.dataLensCtrl.rebuildOverlays(this.dataLens, true);
         this.callbacks.onTelemetryTick();
@@ -919,6 +952,7 @@ export class WorldRenderer {
         // Prioritize vehicle pick slightly for effortless clicking on cars
         const vehicleId = this.pickVehicleAtPointer(e.clientX, e.clientY);
         if (vehicleId !== null) {
+          soundEngine.playSelectClick();
           this.selection = { type: 'vehicle', vehicleId };
           this.updateSelectionGizmo();
           this.callbacks.onSelect(this.selection);
@@ -928,6 +962,7 @@ export class WorldRenderer {
         if (coord) {
           const tile = this.sim.getTile(coord.x, coord.z);
           if (tile && tile.kind !== 'empty' && tile.kind !== 'water') {
+            soundEngine.playSelectClick();
             this.selection = { type: 'tile', tileIndex: tile.index };
             this.updateSelectionGizmo();
             this.callbacks.onSelect(this.selection);
@@ -940,6 +975,8 @@ export class WorldRenderer {
       } else {
         const coord = this.getTileAtPointer(e.clientX, e.clientY);
         if (coord && this.sim.applyTool(this.tool, coord.x, coord.z, this.rotation)) {
+          if (this.tool === 'bulldoze') soundEngine.playDemolish();
+          else soundEngine.playPlaceThud();
           this.rebuildAllTiles();
           this.dataLensCtrl.rebuildOverlays(this.dataLens, true);
           this.callbacks.onTelemetryTick();

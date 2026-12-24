@@ -22,6 +22,7 @@ import { TopTelemetryBar } from './hud/TopTelemetryBar';
 import { WorldCalloutCard } from './hud/WorldCalloutCard';
 import { WorldRenderer, type HoverUIInfo, type SelectionProjection } from './render/WorldRenderer';
 import type { ContractState } from './sim/contracts';
+import { soundEngine } from './audio/SoundEngine';
 
 const LENS_OPTIONS: Array<{ id: DataLens; label: string }> = [
   { id: 'none', label: 'Off' },
@@ -52,6 +53,8 @@ export function App() {
   const [minimapTick, setMinimapTick] = useState(0);
   const [hoveredTool, setHoveredTool] = useState<ToolId | null>(null);
   const [showHelp, setShowHelp] = useState(false);
+  const [muted, setMuted] = useState(false);
+  const [lockDaylight, setLockDaylight] = useState(false);
   const [contractState, setContractState] = useState<ContractState>(() => simRef.current!.contractState);
   const [completedToast, setCompletedToast] = useState<{ title: string; reward: number } | null>(null);
   const lastCompletedTickRef = useRef(0);
@@ -80,6 +83,7 @@ export function App() {
 
     if (sim.lastCompletedContract && sim.lastCompletedContract.tick !== lastCompletedTickRef.current) {
       lastCompletedTickRef.current = sim.lastCompletedContract.tick;
+      soundEngine.playContractChime();
       setCompletedToast({
         title: sim.lastCompletedContract.spec.title,
         reward: sim.lastCompletedContract.reward,
@@ -157,6 +161,10 @@ export function App() {
   useEffect(() => {
     rendererRef.current?.setTheme(theme);
   }, [theme]);
+
+  useEffect(() => {
+    rendererRef.current?.setLockMidday(lockDaylight);
+  }, [lockDaylight]);
 
   const cycleLens = useCallback(() => {
     setDataLens((prev) => {
@@ -323,8 +331,25 @@ export function App() {
         alertCount={metrics.alertCount}
         firstAlert={metrics.alerts[0]}
         showHelp={showHelp}
-        onToggleHelp={() => setShowHelp((v) => !v)}
-        onSetSpeed={setSpeed}
+        muted={muted}
+        onToggleHelp={() => {
+          soundEngine.playSelectClick();
+          setShowHelp((v) => !v);
+        }}
+        onToggleMute={() => {
+          const next = !muted;
+          setMuted(next);
+          soundEngine.setMuted(next);
+          if (!next) {
+            soundEngine.unlock();
+            soundEngine.playSelectClick();
+          }
+        }}
+        onSetSpeed={(s) => {
+          soundEngine.unlock();
+          soundEngine.playSelectClick();
+          setSpeed(s);
+        }}
         onJumpToAlert={jumpToAlert}
       />
 
@@ -416,9 +441,19 @@ export function App() {
         activeTool={activeTool}
         rotation={rotation}
         funds={metrics.funds}
-        onSelectTab={setActiveTab}
-        onSelectTool={setActiveTool}
-        onRotate={() => setRotation((r) => ((r + 1) % 4) as Direction)}
+        onSelectTab={(t) => {
+          soundEngine.playSelectClick();
+          setActiveTab(t);
+        }}
+        onSelectTool={(t) => {
+          soundEngine.unlock();
+          soundEngine.playSelectClick();
+          setActiveTool(t);
+        }}
+        onRotate={() => {
+          soundEngine.playSelectClick();
+          setRotation((r) => ((r + 1) % 4) as Direction);
+        }}
         onHoverTool={setHoveredTool}
       />
 
@@ -427,11 +462,16 @@ export function App() {
         sim={simRef.current}
         lens={dataLens}
         theme={theme}
+        lockDaylight={lockDaylight}
         version={minimapTick}
         getCam={getCam}
         onPanWorld={(wx, wz) => rendererRef.current?.panToWorld(wx, wz)}
-        onSetLens={setDataLens}
+        onSetLens={(l) => {
+          soundEngine.playSelectClick();
+          setDataLens(l);
+        }}
         onResetCity={() => {
+          soundEngine.playSelectClick();
           simRef.current?.resetWorld();
           lastCompletedTickRef.current = 0;
           setCompletedToast(null);
@@ -442,8 +482,18 @@ export function App() {
           rendererRef.current?.resetCamera();
           refreshUI();
         }}
-        onToggleBlueprint={() => setTheme((t) => (t === 'daylight' ? 'blueprint' : 'daylight'))}
-        onResetCamera={() => rendererRef.current?.resetCamera()}
+        onToggleBlueprint={() => {
+          soundEngine.playSelectClick();
+          setTheme((t) => (t === 'daylight' ? 'blueprint' : 'daylight'));
+        }}
+        onToggleLockDaylight={() => {
+          soundEngine.playSelectClick();
+          setLockDaylight((prev) => !prev);
+        }}
+        onResetCamera={() => {
+          soundEngine.playSelectClick();
+          rendererRef.current?.resetCamera();
+        }}
       />
 
       {/* Floating Cursor Placement Cost & Block Tooltip */}

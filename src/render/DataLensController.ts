@@ -24,6 +24,7 @@ export class DataLensController {
   private flowChevronsGroup = new THREE.Group();
   private tracerDots: Array<{ mesh: THREE.Mesh; curve: THREE.QuadraticBezierCurve3; phase: number; speed: number }> = [];
   private lastRebuildKey = '';
+  private readonly scratchColor = new THREE.Color();
 
   constructor(sim: SimEngine) {
     this.sim = sim;
@@ -126,15 +127,14 @@ export class DataLensController {
     // Smooth per-tile thermal vertex heatmap
     this.heatMesh.visible = lens === 'heat';
     if (lens === 'heat') {
-      const c = new THREE.Color();
       for (let z = 0; z < GRID_SIZE; z++) {
         for (let x = 0; x < GRID_SIZE; x++) {
           const t = this.sim.getTile(x, z)!;
-          c.setHex(heatColor(t.heat));
+          this.scratchColor.setHex(heatColor(t.heat));
           const i3 = (z * GRID_SIZE + x) * 3;
-          this.heatColors[i3] = c.r;
-          this.heatColors[i3 + 1] = c.g;
-          this.heatColors[i3 + 2] = c.b;
+          this.heatColors[i3] = this.scratchColor.r;
+          this.heatColors[i3 + 1] = this.scratchColor.g;
+          this.heatColors[i3 + 2] = this.scratchColor.b;
         }
       }
       this.heatMesh.geometry.attributes.color.needsUpdate = true;

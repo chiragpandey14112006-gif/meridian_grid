@@ -1,4 +1,5 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { Compass, Sun } from 'lucide-react';
 import { SimEngine } from '../engine/SimEngine';
 import { CELL_SIZE, GRID_SIZE, HALF_WORLD, type DataLens, type VisualTheme } from '../engine/types';
 import { congestionColor, heatColor, powerColor, valueColor } from '../render/StructureFactory';
@@ -7,12 +8,14 @@ interface MinimapAndLensDockProps {
   sim: SimEngine;
   lens: DataLens;
   theme: VisualTheme;
+  lockDaylight: boolean;
   version: number;
   getCam: () => { targetX: number; targetZ: number; dist: number };
   onPanWorld: (wx: number, wz: number) => void;
   onSetLens: (lens: DataLens) => void;
   onResetCity: () => void;
   onToggleBlueprint: () => void;
+  onToggleLockDaylight: () => void;
   onResetCamera: () => void;
 }
 
@@ -36,16 +39,19 @@ export function MinimapAndLensDock({
   sim,
   lens,
   theme,
+  lockDaylight,
   version,
   getCam,
   onPanWorld,
   onSetLens,
   onResetCity,
   onToggleBlueprint,
+  onToggleLockDaylight,
   onResetCamera,
 }: MinimapAndLensDockProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const draggingRef = useRef(false);
+  const [cameraMenuOpen, setCameraMenuOpen] = useState(false);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -131,12 +137,39 @@ export function MinimapAndLensDock({
   };
 
   return (
-    <aside
-      className="hud-panel hud-minimap-dock"
-      aria-label="Minimap and Data Lenses"
-      onClick={stopProp}
-      onPointerDown={stopProp}
-    >
+    <div className="hud-bottom-right-wrap" onClick={stopProp} onPointerDown={stopProp}>
+      {cameraMenuOpen && (
+        <div className="hud-panel camera-menu-popover" role="menu" aria-label="Camera and Lighting">
+          <div className="help-head">
+            <span>CAMERA & LIGHTING</span>
+          </div>
+          <button
+            className="cam-menu-row"
+            onClick={() => {
+              onResetCamera();
+              setCameraMenuOpen(false);
+            }}
+          >
+            <Compass size={12} />
+            <span>Reset Camera View</span>
+            <span className="mono help-key">F</span>
+          </button>
+          <button
+            className={`cam-menu-row ${lockDaylight ? 'active' : ''}`}
+            onClick={onToggleLockDaylight}
+            role="switch"
+            aria-checked={lockDaylight}
+          >
+            <Sun size={12} className={lockDaylight ? 'c-power' : ''} />
+            <span>Lock Midday Sun</span>
+            <span className={`mono cam-state-pill ${lockDaylight ? 'on' : ''}`}>
+              {lockDaylight ? 'ON' : 'AUTO'}
+            </span>
+          </button>
+        </div>
+      )}
+
+      <aside className="hud-panel hud-minimap-dock" aria-label="Minimap and Data Lenses">
       <div className="minimap-frame">
         <canvas
           ref={canvasRef}
@@ -194,13 +227,14 @@ export function MinimapAndLensDock({
           BLUEPRINT
         </button>
         <button
-          className="micro-pill util"
-          onClick={onResetCamera}
-          title="Reset Camera Angle (F)"
+          className={`micro-pill util ${cameraMenuOpen || lockDaylight ? 'active' : ''}`}
+          onClick={() => setCameraMenuOpen((v) => !v)}
+          title="Camera Reset & Lock Midday Daylight"
         >
           CAMERA
         </button>
       </div>
     </aside>
+    </div>
   );
 }

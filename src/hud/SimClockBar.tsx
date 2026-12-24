@@ -1,4 +1,4 @@
-import { AlertTriangle, HelpCircle, Moon, Pause, Play, Sun, X } from 'lucide-react';
+import { AlertTriangle, HelpCircle, Moon, Pause, Play, Sun, Volume2, VolumeX, X } from 'lucide-react';
 import type { AlertItem, SimSpeed } from '../engine/types';
 
 interface SimClockBarProps {
@@ -8,7 +8,9 @@ interface SimClockBarProps {
   alertCount: number;
   firstAlert?: AlertItem;
   showHelp: boolean;
+  muted: boolean;
   onToggleHelp: () => void;
+  onToggleMute: () => void;
   onSetSpeed: (speed: SimSpeed) => void;
   onJumpToAlert: () => void;
 }
@@ -34,7 +36,9 @@ export function SimClockBar({
   alertCount,
   firstAlert,
   showHelp,
+  muted,
   onToggleHelp,
+  onToggleMute,
   onSetSpeed,
   onJumpToAlert,
 }: SimClockBarProps) {
@@ -72,6 +76,15 @@ export function SimClockBar({
             : <Moon size={13} className="c-flow" aria-hidden="true" />}
           <span>D{String(day).padStart(2, '0')} - {text}</span>
         </div>
+
+        <button
+          className={`clock-help-btn ${muted ? '' : 'active-sound'}`}
+          onClick={onToggleMute}
+          title={muted ? 'Unmute Sound Effects' : 'Mute Sound Effects'}
+          aria-label={muted ? 'Unmute Sound Effects' : 'Mute Sound Effects'}
+        >
+          {muted ? <VolumeX size={13} /> : <Volume2 size={13} />}
+        </button>
 
         <button
           className={`clock-help-btn ${showHelp ? 'active' : ''}`}

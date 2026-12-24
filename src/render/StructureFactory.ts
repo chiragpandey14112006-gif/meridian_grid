@@ -182,6 +182,7 @@ export interface TileMeshBundle {
   roadMat: THREE.MeshStandardMaterial | null;
   accentMat: THREE.MeshStandardMaterial | null;
   emissiveVentMats: THREE.MeshStandardMaterial[];
+  windowMats: THREE.MeshStandardMaterial[];
   paletteMats: MaterialPaletteEntry[];
   nsBulbMats: THREE.MeshBasicMaterial[];
   ewBulbMats: THREE.MeshBasicMaterial[];
@@ -603,6 +604,7 @@ export function buildRoadTileMesh(
     roadMat,
     accentMat: null,
     emissiveVentMats: [],
+    windowMats: [],
     paletteMats,
     nsBulbMats,
     ewBulbMats,
@@ -625,6 +627,7 @@ export function buildStructureTileMesh(
   const smokeAnchors: THREE.Vector3[] = [];
   const rotorGroups: THREE.Group[] = [];
   const emissiveVentMats: THREE.MeshStandardMaterial[] = [];
+  const windowMats: THREE.MeshStandardMaterial[] = [];
   const paletteMats: MaterialPaletteEntry[] = [];
 
   const plinthMat = makeStd(paletteMats, palette, 'curb', 0.85, 0.04);
@@ -632,6 +635,7 @@ export function buildStructureTileMesh(
   const midMat = makeStd(paletteMats, palette, 'concreteMid', 0.75, 0.1);
   const steelMat = makeStd(paletteMats, palette, 'steelDark', 0.55, 0.42);
   const windowMat = makeStd(paletteMats, palette, 'windowGlass', 0.22, 0.45);
+  windowMats.push(windowMat);
   const trunkMat = new THREE.MeshStandardMaterial({ color: 0x6b5b4a, roughness: 0.9 });
   const leafDarkMat = makeStd(paletteMats, palette, 'treeDark', 0.85, 0.02);
   const leafLightMat = makeStd(paletteMats, palette, 'treeLight', 0.85, 0.02);
@@ -700,6 +704,7 @@ export function buildStructureTileMesh(
     accentMat = makeStd(paletteMats, palette, 'comAccent', 0.3, 0.38);
     const glassMat = makeStd(paletteMats, palette, 'glass', 0.15, 0.65);
     const curtainMat = makeStd(paletteMats, palette, 'curtainGlass', 0.2, 0.58);
+    windowMats.push(glassMat);
     basePlinth();
 
     if (level === 1) {
@@ -922,6 +927,7 @@ export function buildStructureTileMesh(
   } else if (tile.kind === 'transit_hub') {
     accentMat = makeStd(paletteMats, palette, 'hubAccent', 0.35, 0.25);
     const glassMat = makeStd(paletteMats, palette, 'glass', 0.18, 0.58);
+    windowMats.push(glassMat);
     basePlinth();
     addBox(group, 1.34, 0.56, 1.12, 0, 0.36, 0, glassMat);
     const roof = addBox(group, 1.68, 0.16, 1.54, 0, 0.78, 0, wallMat);
@@ -951,6 +957,7 @@ export function buildStructureTileMesh(
     roadMat: null,
     accentMat,
     emissiveVentMats,
+    windowMats,
     paletteMats,
     nsBulbMats: [],
     ewBulbMats: [],

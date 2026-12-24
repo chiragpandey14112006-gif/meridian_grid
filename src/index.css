@@ -80,6 +80,10 @@ body,
   font-variant-numeric: tabular-nums;
 }
 
+.muted {
+  color: var(--hud-muted);
+}
+
 .tiny-muted {
   color: var(--hud-muted);
   font-size: 10px;
@@ -882,15 +886,72 @@ input[type='range']::-webkit-slider-thumb {
   margin: 0 2px;
 }
 
-/* ===== 5. BOTTOM-RIGHT: MinimapAndLensDock (16px margin) ===== */
-.hud-minimap-dock {
+/* ===== 5. BOTTOM-RIGHT: MinimapAndLensDock & Camera Menu (16px margin) ===== */
+.hud-bottom-right-wrap {
+  position: fixed;
   bottom: 16px;
   right: 16px;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.hud-minimap-dock {
+  position: relative;
   width: 222px;
   padding: 8px;
   display: flex;
   flex-direction: column;
   gap: 6px;
+}
+
+.camera-menu-popover {
+  position: relative;
+  width: 222px;
+  padding: 9px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.cam-menu-row {
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 7px;
+  border: 1px solid var(--hud-divider);
+  background: var(--hud-chip);
+  color: var(--hud-text);
+  font-size: 10px;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+
+.cam-menu-row:hover {
+  background: var(--hud-chip-hover);
+}
+
+.cam-menu-row span:nth-child(2) {
+  flex: 1;
+  text-align: left;
+}
+
+.cam-state-pill {
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: rgba(15, 23, 42, 0.55);
+  color: var(--hud-muted);
+  font-size: 9px;
+  font-weight: 700;
+}
+
+.cam-state-pill.on {
+  background: rgba(251, 191, 36, 0.2);
+  color: var(--warn);
 }
 
 .minimap-frame {
