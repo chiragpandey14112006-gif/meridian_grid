@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Layers } from 'lucide-react';
-import { InspectorPanel } from './components/InspectorPanel';
 import { BUILD_TAB_TOOLS, INFRA_TAB_TOOLS, TOOL_SPECS } from './engine/catalog';
 import { SimEngine } from './engine/SimEngine';
 import type {
@@ -15,11 +14,15 @@ import type {
   ToolId,
   VisualTheme,
 } from './engine/types';
+import { ActiveContractCard } from './hud/ActiveContractCard';
 import { BuildDock } from './hud/BuildDock';
 import { MinimapAndLensDock } from './hud/MinimapAndLensDock';
 import { SimClockBar } from './hud/SimClockBar';
+import { ToolHintBar } from './hud/ToolHintBar';
 import { TopTelemetryBar } from './hud/TopTelemetryBar';
-import { WorldRenderer } from './render/WorldRenderer';
+import { WorldCalloutCard } from './hud/WorldCalloutCard';
+import { WorldRenderer, type SelectionProjection } from './render/WorldRenderer';
+import type { ContractState } from './sim/contracts';
 
 const LENS_OPTIONS: Array<{ id: DataLens; label: string }> = [
   { id: 'none', label: 'Off' },
@@ -48,6 +51,13 @@ export function App() {
   const [selection, setSelection] = useState<SelectionTarget>(null);
   const [inspector, setInspector] = useState<InspectorSnapshot>(null);
   const [minimapTick, setMinimapTick] = useState(0);
+  const [hoveredTool, setHoveredTool] = useState<ToolId | null>(null);
+  const [showHelp, setShowHelp] = useState(false);
+  const [contractState, setContractState] = useState<ContractState>(() => simRef.current!.contractState);
+  const [completedToast, setCompletedToast] = useState<{ title: string; reward: number } | null>(null);
+  const lastCompletedTickRef = useRef(0);
+  const toastTimerRef = useRef<number | null>(null);
+  const calloutProjectorRef = useRef<((proj: SelectionProjection | null) => void) | null>(null);
   const [cashflowHistory, setCashflowHistory] = useState<number[]>(() =>
     new Array(24).fill(Math.round(simRef.current!.metrics.netRatePerSec)),
   );
@@ -74,7 +84,18 @@ export function App() {
     const sim = simRef.current;
     if (!sim) return;
     setMetrics({ ...sim.metrics });
+    setContractState({ ...sim.contractState });
     setMinimapTick((n) => n + 1);
+
+    if (sim.lastCompletedContract && sim.lastCompletedContract.tick !== lastCompletedTickRef.current) {
+      lastCompletedTickRef.current = sim.lastCompletedContract.tick;
+      setCompletedToast({
+        title: sim.lastCompletedContract.spec.title,
+        reward: sim.lastCompletedContract.reward,
+      });
+      if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = window.setTimeout(() => setCompletedToast(null), 4200);
+    }
 
     if (sim.tick > lastHistoryTickRef.current) {
       lastHistoryTickRef.current = sim.tick;
@@ -114,6 +135,7 @@ export function App() {
       },
       onHoverInfo: (info) => setHoverInfo(info),
       onTelemetryTick: refreshUI,
+      onProjectSelection: (proj) => calloutProjectorRef.current?.(proj),
     });
     rendererRef.current = renderer;
 
@@ -212,6 +234,8 @@ export function App() {
         rendererRef.current?.resetCamera();
       } else if (e.key === 't' || e.key === 'T') {
         setTheme((prev) => (prev === 'daylight' ? 'blueprint' : 'daylight'));
+      } else if (e.key === '?' || e.key === '/') {
+        setShowHelp((prev) => !prev);
       } else if (e.key === 'Tab') {
         e.preventDefault();
         setActiveTab((prev) => (prev === 'build' ? 'infra' : 'build'));
@@ -303,44 +327,60 @@ export function App() {
         clockMinutes={metrics.clockMinutes}
         alertCount={metrics.alertCount}
         firstAlert={metrics.alerts[0]}
+        showHelp={showHelp}
+        onToggleHelp={() => setShowHelp((v) => !v)}
         onSetSpeed={setSpeed}
         onJumpToAlert={jumpToAlert}
       />
 
-      {/* Left-Side Data-Lens Legend (only when a lens is active) */}
-      {legendMeta && (
-        <aside className="hud-panel lens-legend" aria-label="Data Lens Legend">
-          <div className="legend-title-row">
-            <span>{legendMeta.title}</span>
-            <button className="icon-btn" onClick={() => setDataLens('none')} title="Close Lens (V)">
-              <Layers size={12} />
-            </button>
-          </div>
-          <div className="legend-ramp" style={{ background: legendMeta.ramp }} />
-          <div className="legend-scale">
-            <span>{legendMeta.low}</span>
-            <span>{legendMeta.high}</span>
-          </div>
-          <div className="legend-stats">
-            {legendMeta.stats.map((st) => (
-              <div className="legend-stat" key={st.label}>
-                <span>{st.label}</span>
-                <strong className="mono">{st.val}</strong>
-              </div>
-            ))}
-          </div>
-          <div className="legend-desc">{legendMeta.desc}</div>
-        </aside>
-      )}
+      {/* Left Column: Active Contract Card & Data-Lens Legend (stacked cleanly) */}
+      <div className="hud-left-stack">
+        <ActiveContractCard
+          contractState={contractState}
+          completedToast={completedToast}
+        />
 
-      {/* Zone 3: Center-Right Contextual Inspector (hidden until entity clicked) */}
-      <InspectorPanel
+        {legendMeta && (
+          <aside className="hud-panel lens-legend" aria-label="Data Lens Legend">
+            <div className="legend-title-row">
+              <span>{legendMeta.title}</span>
+              <button className="icon-btn" onClick={() => setDataLens('none')} title="Close Lens (V)">
+                <Layers size={12} />
+              </button>
+            </div>
+            <div className="legend-ramp" style={{ background: legendMeta.ramp }} />
+            <div className="legend-scale">
+              <span>{legendMeta.low}</span>
+              <span>{legendMeta.high}</span>
+            </div>
+            <div className="legend-stats">
+              {legendMeta.stats.map((st) => (
+                <div className="legend-stat" key={st.label}>
+                  <span>{st.label}</span>
+                  <strong className="mono">{st.val}</strong>
+                </div>
+              ))}
+            </div>
+            <div className="legend-desc">{legendMeta.desc}</div>
+          </aside>
+        )}
+      </div>
+
+      {/* 3D-Anchored Contextual World Callout (projects directly onto clicked object) */}
+      <WorldCalloutCard
         snapshot={inspector}
+        registerProjector={(fn) => {
+          calloutProjectorRef.current = fn;
+        }}
         onClose={() => {
           setSelection(null);
           selectionRef.current = null;
           setInspector(null);
           rendererRef.current?.setSelection(null);
+        }}
+        onTogglePower={(idx) => {
+          simRef.current?.toggleTilePower(idx);
+          refreshUI();
         }}
         onUpgradeTile={(idx) => {
           simRef.current?.upgradeTile(idx);
@@ -348,10 +388,6 @@ export function App() {
         }}
         onToggleAvenue={(idx) => {
           simRef.current?.toggleRoadToAvenue(idx);
-          refreshUI();
-        }}
-        onRotateTile={(idx) => {
-          simRef.current?.rotateTile(idx);
           refreshUI();
         }}
         onBulldozeTile={(idx) => {
@@ -372,11 +408,10 @@ export function App() {
           simRef.current?.setTileDispatchPct(idx, pct);
           refreshUI();
         }}
-        onSpeedLimitChange={(idx, spd) => {
-          simRef.current?.setTileSpeedLimit(idx, spd);
-          refreshUI();
-        }}
       />
+
+      {/* Smart Beginner Hover Hint Bar (above BuildDock) */}
+      <ToolHintBar hoveredTool={hoveredTool} />
 
       {/* Zone 4: Bottom-Center Action & Build Dock */}
       <BuildDock
@@ -387,6 +422,7 @@ export function App() {
         onSelectTab={setActiveTab}
         onSelectTool={setActiveTool}
         onRotate={() => setRotation((r) => ((r + 1) % 4) as Direction)}
+        onHoverTool={setHoveredTool}
       />
 
       {/* Zone 5: Bottom-Right Minimap, Data Lenses & Camera */}
@@ -400,6 +436,8 @@ export function App() {
         onSetLens={setDataLens}
         onResetCity={() => {
           simRef.current?.resetWorld();
+          lastCompletedTickRef.current = 0;
+          setCompletedToast(null);
           setSelection(null);
           selectionRef.current = null;
           setInspector(null);

@@ -9,6 +9,7 @@ interface BuildDockProps {
   onSelectTab: (tab: DockTab) => void;
   onSelectTool: (tool: ToolId) => void;
   onRotate: () => void;
+  onHoverTool: (tool: ToolId | null) => void;
 }
 
 function stopProp(e: React.SyntheticEvent): void {
@@ -112,6 +113,7 @@ export function BuildDock({
   onSelectTab,
   onSelectTool,
   onRotate,
+  onHoverTool,
 }: BuildDockProps) {
   const tools = activeTab === 'build' ? BUILD_TOOLS : INFRA_TOOLS;
   const demoCost = TOOL_SPECS.bulldoze.cost;
@@ -123,6 +125,7 @@ export function BuildDock({
       aria-label="Build Dock"
       onClick={stopProp}
       onPointerDown={stopProp}
+      onMouseLeave={() => onHoverTool(null)}
     >
       <div className="dock-cat-col">
         <button
@@ -144,6 +147,7 @@ export function BuildDock({
       <button
         className={`tool-btn ${activeTool === 'select' ? 'active' : ''}`}
         onClick={() => onSelectTool('select')}
+        onMouseEnter={() => onHoverTool('select')}
         title="Select & Inspect Structures or Vehicles (0 / Esc)"
       >
         <span className="tool-key-pill">0</span>
@@ -163,6 +167,7 @@ export function BuildDock({
             key={toolId}
             className={`tool-btn ${active ? 'active' : ''} ${!affordable ? 'unaffordable' : ''}`}
             onClick={() => onSelectTool(active ? 'select' : toolId)}
+            onMouseEnter={() => onHoverTool(toolId)}
             title={`${spec.label} ($${spec.cost}) — ${spec.description}`}
           >
             <span className="tool-key-pill">{idx + 4}</span>
@@ -179,6 +184,7 @@ export function BuildDock({
       <button
         className="tool-btn"
         onClick={onRotate}
+        onMouseEnter={() => onHoverTool(activeTool !== 'select' ? activeTool : null)}
         title="Rotate Building Preview 90° (R)"
       >
         <span className="tool-key-pill">R</span>
@@ -193,6 +199,7 @@ export function BuildDock({
       <button
         className={`tool-btn danger ${activeTool === 'bulldoze' ? 'active' : ''} ${!canAffordDemo ? 'unaffordable' : ''}`}
         onClick={() => onSelectTool(activeTool === 'bulldoze' ? 'select' : 'bulldoze')}
+        onMouseEnter={() => onHoverTool('bulldoze')}
         title={`Demolish Tile ($${demoCost}) — X`}
       >
         <span className="tool-key-pill">X</span>

@@ -1,4 +1,4 @@
-import { AlertTriangle, Moon, Pause, Play, Sun } from 'lucide-react';
+import { AlertTriangle, HelpCircle, Moon, Pause, Play, Sun, X } from 'lucide-react';
 import type { AlertItem, SimSpeed } from '../engine/types';
 
 interface SimClockBarProps {
@@ -7,6 +7,8 @@ interface SimClockBarProps {
   clockMinutes: number;
   alertCount: number;
   firstAlert?: AlertItem;
+  showHelp: boolean;
+  onToggleHelp: () => void;
   onSetSpeed: (speed: SimSpeed) => void;
   onJumpToAlert: () => void;
 }
@@ -31,6 +33,8 @@ export function SimClockBar({
   clockMinutes,
   alertCount,
   firstAlert,
+  showHelp,
+  onToggleHelp,
   onSetSpeed,
   onJumpToAlert,
 }: SimClockBarProps) {
@@ -68,7 +72,38 @@ export function SimClockBar({
             : <Moon size={13} className="c-flow" aria-hidden="true" />}
           <span>D{String(day).padStart(2, '0')} - {text}</span>
         </div>
+
+        <button
+          className={`clock-help-btn ${showHelp ? 'active' : ''}`}
+          onClick={onToggleHelp}
+          title="Keyboard & Camera Controls (?)"
+          aria-label="Toggle Controls Help"
+        >
+          <HelpCircle size={13} />
+        </button>
       </div>
+
+      {showHelp && (
+        <div className="hud-panel controls-help-card" role="dialog" aria-label="Controls Help">
+          <div className="help-head">
+            <span>CONTROLS</span>
+            <button className="callout-close" onClick={onToggleHelp}>
+              <X size={12} />
+            </button>
+          </div>
+          <div className="help-list">
+            <div><span className="mono help-key">WASD / Arrows</span><span>Pan Camera</span></div>
+            <div><span className="mono help-key">Right-Drag</span><span>Orbit View</span></div>
+            <div><span className="mono help-key">Scroll</span><span>Zoom Cursor</span></div>
+            <div><span className="mono help-key">Q / E</span><span>Yaw Rotate</span></div>
+            <div><span className="mono help-key">Click</span><span>Inspect Tile</span></div>
+            <div><span className="mono help-key">4–8 / Tab</span><span>Tools / Infra</span></div>
+            <div><span className="mono help-key">R / X</span><span>Rotate / Demo</span></div>
+            <div><span className="mono help-key">Space / 1–3</span><span>Pause / Speed</span></div>
+            <div><span className="mono help-key">V / F</span><span>Lens / Reset Cam</span></div>
+          </div>
+        </div>
+      )}
 
       {alertCount > 0 && (
         <button

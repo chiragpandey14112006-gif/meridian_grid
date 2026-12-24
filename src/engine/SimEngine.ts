@@ -15,6 +15,12 @@ import {
 } from './catalog';
 import { buildStarterCityBlueprint, isRiverTile } from './starterCity';
 import {
+  createInitialContractState,
+  evaluateContracts,
+  type ContractState,
+  type ContractTierSpec,
+} from '../sim/contracts';
+import {
   CELL_SIZE,
   FIXED_DT,
   GRID_SIZE,
@@ -86,6 +92,9 @@ export class SimEngine {
   tick = 0;
   funds = 48500;
   terrainVersion = 1; // increments whenever any tile kind/level/rotation mutates
+  contractState: ContractState = createInitialContractState();
+  lastCompletedContract: { spec: ContractTierSpec; reward: number; tick: number } | null = null;
+  private isWarmingUp = false;
   private nextVehicleId = 1;
   private rng = mulberry32(20261223);
   private networkDirty = true;
@@ -156,6 +165,9 @@ export class SimEngine {
     this.day = 4;
     this.networkTimer = 0;
     this.spawnTimer = 0;
+    this.contractState = createInitialContractState();
+    this.lastCompletedContract = null;
+    this.isWarmingUp = true;
 
     for (let z = 0; z < GRID_SIZE; z++) {
       for (let x = 0; x < GRID_SIZE; x++) {
@@ -173,6 +185,7 @@ export class SimEngine {
           variant: Math.floor(this.rng() * 3),
           speedLimit: 4.8,
           dispatchPct: 100,
+          enabled: true,
           powered: true,
           powerSupplyMW: 0,
           powerDemandMW: 0,
@@ -224,6 +237,9 @@ export class SimEngine {
     for (let i = 0; i < 160; i++) {
       this.step();
     }
+    this.isWarmingUp = false;
+    this.contractState = createInitialContractState();
+    this.rebuildNetworks();
     this.terrainVersion++;
   }
 
@@ -337,6 +353,7 @@ export class SimEngine {
       tile.level = 1;
       tile.growthProgress = 0;
       tile.congestion = 0;
+      tile.enabled = true;
       tile.alert = null;
       tile.signal = createEmptySignal();
       this.networkDirty = true;
@@ -352,6 +369,7 @@ export class SimEngine {
     tile.growthProgress = 0;
     tile.speedLimit = tool === 'avenue' ? 6.4 : 4.6;
     tile.dispatchPct = 100;
+    tile.enabled = true;
     tile.builtAtTick = this.tick;
     tile.variant = (x * 7 + z * 13 + this.tick) % 3;
     if (isRoadKind(tile.kind)) {
@@ -429,6 +447,15 @@ export class SimEngine {
     this.networkDirty = true;
   }
 
+  toggleTilePower(tileIndex: number): boolean {
+    const tile = this.tiles[tileIndex];
+    if (!tile || tile.kind === 'empty' || tile.kind === 'water') return false;
+    tile.enabled = !tile.enabled;
+    this.networkDirty = true;
+    this.rebuildNetworks();
+    return true;
+  }
+
   setTileSpeedLimit(tileIndex: number, speedLimit: number): void {
     const tile = this.tiles[tileIndex];
     if (!tile || !isRoadKind(tile.kind)) return;
@@ -494,7 +521,9 @@ export class SimEngine {
     for (const tile of this.tiles) {
       tile.powered = false;
       tile.powerSupplyMW = 0;
-      tile.powerDemandMW = TILE_BASE_MW_DEMAND[tile.kind] * (isBuildingKind(tile.kind) ? 1 + (tile.level - 1) * 0.72 : 1);
+      tile.powerDemandMW = tile.enabled
+        ? TILE_BASE_MW_DEMAND[tile.kind] * (isBuildingKind(tile.kind) ? 1 + (tile.level - 1) * 0.72 : 1)
+        : 0;
       tile.powerLoadRatio = 0;
       tile.hasSubstationCover = false;
       tile.hasHubCover = false;
@@ -517,25 +546,28 @@ export class SimEngine {
         tile.signal.isIntersection = false;
       }
 
-      if (isPowerSourceKind(tile.kind)) powerSources.push(tile);
-      if (tile.kind === 'substation') substations.push(tile);
-      if (tile.kind === 'park') parks.push(tile);
-      if (tile.kind === 'transit_hub') hubs.push(tile);
+      if (tile.enabled) {
+        if (isPowerSourceKind(tile.kind)) powerSources.push(tile);
+        if (tile.kind === 'substation') substations.push(tile);
+        if (tile.kind === 'park') parks.push(tile);
+        if (tile.kind === 'transit_hub') hubs.push(tile);
+      }
 
       if (tile.kind === 'residential') {
-        tile.population = tile.level === 1 ? 26 : tile.level === 2 ? 58 : 108;
+        const cap = tile.level === 1 ? 26 : tile.level === 2 ? 58 : 108;
+        tile.population = tile.enabled ? cap : 0;
         const r = this.findNearestRoad(tile.x, tile.z);
         if (r >= 0) this.residentialRoadPairs.push({ tile: tile.index, road: r });
       } else if (tile.kind === 'commercial') {
-        tile.jobs = tile.level === 1 ? 22 : tile.level === 2 ? 50 : 94;
+        tile.jobs = tile.enabled ? (tile.level === 1 ? 22 : tile.level === 2 ? 50 : 94) : 0;
         const r = this.findNearestRoad(tile.x, tile.z);
         if (r >= 0) this.commercialRoadPairs.push({ tile: tile.index, road: r });
       } else if (tile.kind === 'industrial') {
-        tile.jobs = tile.level === 1 ? 28 : tile.level === 2 ? 62 : 112;
+        tile.jobs = tile.enabled ? (tile.level === 1 ? 28 : tile.level === 2 ? 62 : 112) : 0;
         const r = this.findNearestRoad(tile.x, tile.z);
         if (r >= 0) this.industrialRoadPairs.push({ tile: tile.index, road: r });
       } else if (tile.kind === 'transit_hub') {
-        tile.jobs = 18;
+        tile.jobs = tile.enabled ? 18 : 0;
         const r = this.findNearestRoad(tile.x, tile.z);
         if (r >= 0) this.hubRoadPairs.push({ tile: tile.index, road: r });
       }
@@ -630,10 +662,12 @@ export class SimEngine {
     while (head < queue.length) {
       const curIdx = queue[head++];
       const cur = this.tiles[curIdx];
-      cur.powered = true;
+      if (cur.kind !== 'empty' && cur.kind !== 'water' && cur.enabled) {
+        cur.powered = true;
+      }
       for (let d = 0; d < 4; d++) {
         const n = this.getTile(cur.x + DX[d], cur.z + DZ[d]);
-        if (!n || visited[n.index]) continue;
+        if (!n || visited[n.index] || !n.enabled) continue;
         if (n.kind !== 'empty' && n.kind !== 'water') {
           visited[n.index] = 1;
           queue.push(n.index);
@@ -642,7 +676,7 @@ export class SimEngine {
       // Substations also energize any building inside radius 6.2
       if (cur.kind === 'substation') {
         for (const t of this.tiles) {
-          if (visited[t.index] || t.kind === 'empty' || t.kind === 'water') continue;
+          if (visited[t.index] || t.kind === 'empty' || t.kind === 'water' || !t.enabled) continue;
           if (Math.hypot(t.x - cur.x, t.z - cur.z) <= 6.2) {
             visited[t.index] = 1;
             queue.push(t.index);
@@ -705,8 +739,8 @@ export class SimEngine {
           if (distSq > 16) continue;
           const nb = this.tiles[nz * GRID_SIZE + nx];
           const falloff = 1 / (1 + distSq * 0.62);
-          if (nb.kind === 'power_gas') targetHeat += 0.68 * (nb.dispatchPct / 100) * falloff;
-          else if (nb.kind === 'industrial') targetHeat += (0.24 + 0.12 * nb.level) * falloff;
+          if (nb.kind === 'power_gas' && nb.enabled) targetHeat += 0.68 * (nb.dispatchPct / 100) * falloff;
+          else if (nb.kind === 'industrial' && nb.enabled) targetHeat += (0.24 + 0.12 * nb.level) * falloff;
           else if (nb.kind === 'commercial') targetHeat += (0.05 + 0.03 * nb.level) * falloff;
           else if (isRoadKind(nb.kind)) targetHeat += (0.04 + 0.36 * nb.congestion) * falloff;
           else if (nb.kind === 'park') targetHeat -= 0.24 * falloff;
@@ -727,13 +761,13 @@ export class SimEngine {
         tile.alert = 'congestion';
         tile.alertSeverity = tile.congestion;
         congestedJunctions++;
-      } else if (isBuildingKind(tile.kind) && !tile.powered) {
+      } else if (isBuildingKind(tile.kind) && tile.enabled && !tile.powered) {
         tile.alert = 'no_power';
         tile.alertSeverity = 0.92;
-      } else if (isPowerSourceKind(tile.kind) && globalLoadRatio > 0.96) {
+      } else if (isPowerSourceKind(tile.kind) && tile.enabled && globalLoadRatio > 0.96) {
         tile.alert = 'overload';
         tile.alertSeverity = clamp(globalLoadRatio - 0.5, 0.5, 1);
-      } else if (tile.kind === 'residential' && tile.heat > 0.62) {
+      } else if (tile.kind === 'residential' && tile.enabled && tile.heat > 0.62) {
         tile.alert = 'overheat';
         tile.alertSeverity = tile.heat;
       }
@@ -744,8 +778,8 @@ export class SimEngine {
         heatCount++;
         const levelMult = 1 + (tile.level - 1) * 0.78;
         const poweredFactor = tile.powered && globalLoadRatio <= 1.05 ? 1 : tile.powered ? 0.72 : 0.2;
-        incomePerSec += TILE_TAX_PER_SEC[tile.kind] * levelMult * poweredFactor * (0.7 + tile.landValue * 0.5);
-        upkeepPerSec += TILE_UPKEEP_PER_SEC[tile.kind] * (tile.kind === 'power_gas' ? 0.6 + 0.4 * (tile.dispatchPct / 100) : 1);
+        incomePerSec += tile.enabled ? TILE_TAX_PER_SEC[tile.kind] * levelMult * poweredFactor * (0.7 + tile.landValue * 0.5) : 0;
+        upkeepPerSec += TILE_UPKEEP_PER_SEC[tile.kind] * (tile.enabled ? (tile.kind === 'power_gas' ? 0.6 + 0.4 * (tile.dispatchPct / 100) : 1) : 0.15);
       }
       totalPop += tile.population;
       totalJobs += tile.jobs;
@@ -834,6 +868,31 @@ export class SimEngine {
       alertCount: alerts.length,
       alerts: alerts.slice(0, 8),
     };
+
+    if (!this.isWarmingUp) {
+      let solarCount = 0;
+      for (const s of powerSources) if (s.kind === 'power_solar') solarCount++;
+      const evalRes = evaluateContracts(this.contractState, {
+        powerSupplyMW: totalSupplyMW,
+        powerDemandMW: totalDemandMW,
+        population: totalPop,
+        flowPct,
+        stabilityPct,
+        substationCount: substations.length,
+        solarCount,
+        hubCount: hubs.length,
+      });
+      this.contractState = evalRes.nextState;
+      if (evalRes.completedContract && evalRes.rewardAwarded > 0) {
+        this.funds += evalRes.rewardAwarded;
+        this.metrics.funds = this.funds;
+        this.lastCompletedContract = {
+          spec: evalRes.completedContract,
+          reward: evalRes.rewardAwarded,
+          tick: this.tick,
+        };
+      }
+    }
 
     // Keep unused node list warning-free for future graph expansion
     void allNodes;
@@ -1338,6 +1397,10 @@ export class SimEngine {
         ? `Signalized Junction · ${tileCoordLabel(t.x, t.z)}`
         : `${tileCoordLabel(t.x, t.z)}${isBuildingKind(t.kind) ? ` · Level ${t.level}` : ''}`;
 
+      const maxOccupancy = t.kind === 'residential'
+        ? (t.level === 1 ? 26 : t.level === 2 ? 58 : 108)
+        : t.jobs;
+
       return {
         kind: 'tile',
         tileIndex: t.index,
@@ -1349,6 +1412,7 @@ export class SimEngine {
         subtitle,
         level: t.level,
         rotation: t.rotation,
+        enabled: t.enabled,
         powered: t.powered,
         powerDemandMW: t.powerDemandMW,
         powerSupplyMW: t.powerSupplyMW,
@@ -1358,6 +1422,7 @@ export class SimEngine {
         heat: t.heat,
         landValue: t.landValue,
         population: t.population,
+        maxOccupancy,
         jobs: t.jobs,
         growthProgress: t.growthProgress,
         speedLimit: t.speedLimit,

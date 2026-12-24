@@ -32,6 +32,12 @@ import {
   type TileMeshBundle,
 } from './StructureFactory';
 
+export interface SelectionProjection {
+  screenX: number;
+  screenY: number;
+  visible: boolean;
+}
+
 export interface RendererCallbacks {
   onSelect: (target: SelectionTarget) => void;
   onHoverInfo: (info: {
@@ -44,6 +50,7 @@ export interface RendererCallbacks {
     totalCost: number;
   } | null) => void;
   onTelemetryTick: () => void;
+  onProjectSelection?: (projection: SelectionProjection | null) => void;
 }
 
 function clamp(v: number, lo: number, hi: number): number {
@@ -84,10 +91,14 @@ export class WorldRenderer {
   // Tile bundles
   private tileBundles: Array<TileMeshBundle | null> = new Array(GRID_SIZE * GRID_SIZE).fill(null);
 
-  // Selection gizmo
+  // Selection gizmo & zero-alloc 3D screen-space projection cache
   private selectionBracket!: THREE.Group;
   private selectionRing!: THREE.Mesh;
   private selectedRouteLine: THREE.Line | null = null;
+  private readonly projVec = new THREE.Vector3();
+  private viewportW = 1440;
+  private viewportH = 900;
+  private lastProjSent = false;
 
   // State synced from UI
   private tool: ToolId = 'select';
@@ -154,6 +165,8 @@ export class WorldRenderer {
 
     const w = container.clientWidth || window.innerWidth;
     const h = container.clientHeight || window.innerHeight;
+    this.viewportW = w;
+    this.viewportH = h;
     this.camera = new THREE.PerspectiveCamera(42, w / h, 0.5, 260);
 
     this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
@@ -376,11 +389,12 @@ export class WorldRenderer {
 
   private buildSelectionGizmo(): void {
     this.selectionBracket = new THREE.Group();
-    const mat = new THREE.MeshBasicMaterial({ color: 0xf59e0b, depthTest: false });
+    const amberMat = new THREE.MeshBasicMaterial({ color: 0xfbbf24, depthTest: false });
+    const whiteMat = new THREE.MeshBasicMaterial({ color: 0xf1f5f9, depthTest: false });
     const h = 0.16;
-    const arm = 0.48;
-    const thick = 0.06;
-    const half = CELL_SIZE * 0.49;
+    const arm = 0.5;
+    const thick = 0.065;
+    const half = CELL_SIZE * 0.5;
 
     const corners: Array<[number, number, number, number]> = [
       [-half, -half, 1, 1],
@@ -389,13 +403,23 @@ export class WorldRenderer {
       [half, half, -1, -1],
     ];
     for (const [cx, cz, sx, sz] of corners) {
-      const b1 = new THREE.Mesh(new THREE.BoxGeometry(arm, 0.05, thick), mat);
+      // Crisp outer amber corner L-brackets
+      const b1 = new THREE.Mesh(new THREE.BoxGeometry(arm, 0.055, thick), amberMat);
       b1.position.set(cx + sx * (arm / 2), h, cz);
       b1.renderOrder = 10;
-      const b2 = new THREE.Mesh(new THREE.BoxGeometry(thick, 0.05, arm), mat);
+      const b2 = new THREE.Mesh(new THREE.BoxGeometry(thick, 0.055, arm), amberMat);
       b2.position.set(cx, h, cz + sz * (arm / 2));
       b2.renderOrder = 10;
-      this.selectionBracket.add(b1, b2);
+
+      // Crisp inner white corner accent strips
+      const w1 = new THREE.Mesh(new THREE.BoxGeometry(arm * 0.62, 0.06, thick * 0.48), whiteMat);
+      w1.position.set(cx + sx * (arm * 0.34), h + 0.015, cz + sz * 0.075);
+      w1.renderOrder = 11;
+      const w2 = new THREE.Mesh(new THREE.BoxGeometry(thick * 0.48, 0.06, arm * 0.62), whiteMat);
+      w2.position.set(cx + sx * 0.075, h + 0.015, cz + sz * (arm * 0.34));
+      w2.renderOrder = 11;
+
+      this.selectionBracket.add(b1, b2, w1, w2);
     }
     this.selectionBracket.visible = false;
     this.selectionGroup.add(this.selectionBracket);
@@ -753,29 +777,71 @@ export class WorldRenderer {
     // 2. Update InstancedMesh road vehicles, spinning turbines, pooled smoke & river barges
     this.ambient.update(dt, alpha, this.speed, this.dataLens, this.theme);
 
-    // 3. Update selected vehicle bracket & animated ground route line
-    if (this.selection?.type === 'vehicle') {
-      const selId = this.selection.vehicleId;
-      const v = this.sim.vehicles.find((item) => item.id === selId);
-      if (v) {
-        const vx = v.prevX + (v.x - v.prevX) * alpha;
-        const vz = v.prevZ + (v.z - v.prevZ) * alpha;
-        this.selectionBracket.visible = true;
-        this.selectionBracket.position.set(vx, 0.05, vz);
-        if (!this.selectedRouteLine) {
-          const pts = v.route.map((idx) => {
-            const t = this.sim.tiles[idx];
-            return new THREE.Vector3(this.sim.tileToWorldX(t.x), 0.19, this.sim.tileToWorldZ(t.z));
-          });
-          this.selectedRouteLine = new THREE.Line(
-            new THREE.BufferGeometry().setFromPoints(pts),
-            new THREE.LineBasicMaterial({ color: 0xf59e0b, transparent: true, opacity: 0.95 }),
-          );
-          this.selectionGroup.add(this.selectedRouteLine);
+    // 3. Animate corner selection brackets & emit 3D-to-screen anchor projection
+    let projX = 0;
+    let projY = 0;
+    let projActive = false;
+    let projVisible = false;
+
+    if (this.selection) {
+      const bracketScale = 1.0 + 0.032 * Math.sin(this.clockSec * 5.2);
+      this.selectionBracket.scale.setScalar(bracketScale);
+
+      if (this.selection.type === 'vehicle') {
+        const selId = this.selection.vehicleId;
+        const v = this.sim.vehicles.find((item) => item.id === selId);
+        if (v) {
+          const vx = v.prevX + (v.x - v.prevX) * alpha;
+          const vz = v.prevZ + (v.z - v.prevZ) * alpha;
+          this.selectionBracket.visible = true;
+          this.selectionBracket.position.set(vx, 0.05, vz);
+          if (!this.selectedRouteLine) {
+            const pts = v.route.map((idx) => {
+              const t = this.sim.tiles[idx];
+              return new THREE.Vector3(this.sim.tileToWorldX(t.x), 0.19, this.sim.tileToWorldZ(t.z));
+            });
+            this.selectedRouteLine = new THREE.Line(
+              new THREE.BufferGeometry().setFromPoints(pts),
+              new THREE.LineBasicMaterial({ color: 0xf59e0b, transparent: true, opacity: 0.95 }),
+            );
+            this.selectionGroup.add(this.selectedRouteLine);
+          }
+          this.projVec.set(vx, 0.48, vz).project(this.camera);
+          projActive = true;
+        } else {
+          this.selectionBracket.visible = false;
         }
       } else {
-        this.selectionBracket.visible = false;
+        const t = this.sim.tiles[this.selection.tileIndex];
+        if (t && t.kind !== 'empty' && t.kind !== 'water') {
+          const wx = this.sim.tileToWorldX(t.x);
+          const wz = this.sim.tileToWorldZ(t.z);
+          const wy =
+            t.kind === 'commercial' && t.level === 3 ? 3.55 :
+            t.kind === 'power_gas' ? 2.4 :
+            t.kind === 'industrial' && t.level === 3 ? 2.35 :
+            t.kind === 'commercial' && t.level === 2 ? 2.35 :
+            t.kind === 'residential' && t.level === 3 ? 2.05 :
+            t.kind === 'substation' ? 1.55 :
+            t.kind === 'transit_hub' ? 1.6 :
+            isBuildingKind(t.kind) ? 1.05 : 0.45;
+          this.projVec.set(wx, wy, wz).project(this.camera);
+          projActive = true;
+        }
       }
+    }
+
+    if (projActive) {
+      projVisible = this.projVec.z > -1 && this.projVec.z < 1 &&
+        this.projVec.x >= -1.05 && this.projVec.x <= 1.05 &&
+        this.projVec.y >= -1.05 && this.projVec.y <= 1.05;
+      projX = (this.projVec.x * 0.5 + 0.5) * this.viewportW;
+      projY = (-this.projVec.y * 0.5 + 0.5) * this.viewportH;
+      this.callbacks.onProjectSelection?.({ screenX: projX, screenY: projY, visible: projVisible });
+      this.lastProjSent = true;
+    } else if (this.lastProjSent) {
+      this.callbacks.onProjectSelection?.(null);
+      this.lastProjSent = false;
     }
 
     // 4. Animate river normal waves softly
@@ -1105,6 +1171,8 @@ export class WorldRenderer {
   private handleResize(): void {
     const w = this.container.clientWidth || window.innerWidth;
     const h = this.container.clientHeight || window.innerHeight;
+    this.viewportW = w;
+    this.viewportH = h;
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h);

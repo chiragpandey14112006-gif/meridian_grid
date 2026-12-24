@@ -64,6 +64,7 @@ export interface Tile {
   variant: number; // deterministic silhouette variant 0..2
   speedLimit: number; // units/s for road/avenue
   dispatchPct: number; // 20..120 for power plants
+  enabled: boolean; // player power switch toggle
   // Computed network & telemetry fields (updated each tick / network solve)
   powered: boolean;
   powerSupplyMW: number;
@@ -163,6 +164,7 @@ export interface InspectorTileSnapshot {
   subtitle: string;
   level: 1 | 2 | 3;
   rotation: Direction;
+  enabled: boolean;
   powered: boolean;
   powerDemandMW: number;
   powerSupplyMW: number;
@@ -172,6 +174,7 @@ export interface InspectorTileSnapshot {
   heat: number;
   landValue: number;
   population: number;
+  maxOccupancy: number;
   jobs: number;
   growthProgress: number;
   speedLimit: number;

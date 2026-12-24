@@ -975,6 +975,7 @@ export function buildGhostMesh(tool: TileKind, palette: ThemePalette): THREE.Gro
     variant: 0,
     speedLimit: 4.8,
     dispatchPct: 100,
+    enabled: true,
     powered: true,
     powerSupplyMW: 0,
     powerDemandMW: 0,
