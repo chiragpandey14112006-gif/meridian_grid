@@ -6,6 +6,7 @@ import type { ThemePalette } from './buildingFactory';
 export interface DioramaEnvironment {
   group: THREE.Group;
   updatePalette: (pal: ThemePalette, theme: VisualTheme, isLensMode: boolean) => void;
+  setDesaturateMix: (pal: ThemePalette, theme: VisualTheme, mix: number) => void;
   animateWater: (dt: number, clockSec: number) => void;
   dispose: () => void;
 }
@@ -692,6 +693,46 @@ export function buildDioramaEnvironment(sim: SimEngine, initialPalette: ThemePal
           } else {
             col.setHex(p.dayColor);
           }
+          req.mesh.setColorAt(idx, col);
+        });
+        if (req.mesh.instanceColor) req.mesh.instanceColor.needsUpdate = true;
+      }
+    },
+    setDesaturateMix: (pal: ThemePalette, theme: VisualTheme, mix: number) => {
+      const m = clamp(mix, 0, 1);
+      groundMat.color.setHex(pal.ground);
+      shoreWallMat.color.setHex(pal.bank);
+
+      const baseDark = theme === 'blueprint' ? 0x1d3449 : 0x6e747b;
+      const baseSand = theme === 'blueprint' ? 0x263f57 : 0xb7aa88;
+      const baseBed = theme === 'blueprint' ? 0x0e2133 : 0x4f6166;
+      const baseTrunk = theme === 'blueprint' ? 0x2a3b4c : 0x6b5846;
+
+      const c2 = new THREE.Color();
+      shoreWallDarkMat.color.setHex(baseDark).lerp(c2.setHex(0x9ea4aa), m);
+      shoreSandMat.color.setHex(baseSand).lerp(c2.setHex(0xb4b8be), m);
+      riverBedMat.color.setHex(baseBed).lerp(c2.setHex(0x7b8288), m);
+      trunkMat.color.setHex(baseTrunk).lerp(c2.setHex(0x767b81), m);
+
+      const baseOuter = theme === 'blueprint' ? blueColors : dayColors;
+      const outArr = outerColorAttr.array as Float32Array;
+      for (let i = 0; i < outArr.length; i++) {
+        outArr[i] = baseOuter[i] + (greyColors[i] - baseOuter[i]) * m;
+      }
+      outerColorAttr.needsUpdate = true;
+
+      const baseWater = theme === 'blueprint' ? waterBlueColors : waterDayColors;
+      const wArr = waterColorAttr.array as Float32Array;
+      for (let i = 0; i < wArr.length; i++) {
+        wArr[i] = baseWater[i] + (waterGreyColors[i] - baseWater[i]) * m;
+      }
+      waterColorAttr.needsUpdate = true;
+
+      for (const req of instancedReqs) {
+        req.items.forEach((p, idx) => {
+          const baseCol = theme === 'blueprint' ? (req.mode === 'rock' ? 0x354d66 : 0x24554d) : p.dayColor;
+          const greyCol = req.mode === 'rock' ? 0xa3a8ae : 0x8f949a;
+          col.setHex(baseCol).lerp(c2.setHex(greyCol), m);
           req.mesh.setColorAt(idx, col);
         });
         if (req.mesh.instanceColor) req.mesh.instanceColor.needsUpdate = true;

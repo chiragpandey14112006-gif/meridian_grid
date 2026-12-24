@@ -283,43 +283,68 @@ export class SimEngine {
 
   checkPlacement(tool: ToolId, x: number, z: number): PlacementCheck {
     const tile = this.getTile(x, z);
-    if (!tile) return { valid: false, reason: 'Out of city bounds', cost: 0 };
+    if (!tile) return { valid: false, reason: 'OUT OF CITY BOUNDS', cost: 0 };
     if (tool === 'select') return { valid: true, reason: '', cost: 0 };
 
     const spec = TOOL_SPECS[tool];
 
     if (tool === 'bulldoze') {
       if (tile.kind === 'empty' || tile.kind === 'water') {
-        return { valid: false, reason: 'Nothing to clear here', cost: 0 };
+        return { valid: false, reason: 'NOTHING TO CLEAR', cost: 0 };
       }
       if (this.funds < spec.cost) {
-        return { valid: false, reason: `Need $${spec.cost} to bulldoze`, cost: spec.cost };
+        return { valid: false, reason: `INSUFFICIENT FUNDS ($${spec.cost})`, cost: spec.cost };
       }
       return { valid: true, reason: '', cost: spec.cost };
     }
 
     if (tile.terrain === 'water' && !spec.allowWater) {
-      return { valid: false, reason: 'River channel — place Road or Avenue bridge', cost: spec.cost };
+      return { valid: false, reason: 'CANNOT BUILD ON DEEP WATER', cost: spec.cost };
     }
 
     // Upgrading road -> avenue is valid and costs the difference
     if (tool === 'avenue' && tile.kind === 'road') {
       const upgradeCost = Math.max(120, TOOL_SPECS.avenue.cost - TOOL_SPECS.road.cost);
       if (this.funds < upgradeCost) {
-        return { valid: false, reason: `Need $${upgradeCost} to widen to Avenue`, cost: upgradeCost };
+        return { valid: false, reason: `INSUFFICIENT FUNDS ($${upgradeCost})`, cost: upgradeCost };
       }
       return { valid: true, reason: '', cost: upgradeCost };
     }
 
     if (tile.kind !== 'empty' && tile.kind !== 'water') {
-      return { valid: false, reason: `Occupied by ${TILE_LABELS[tile.kind]}`, cost: spec.cost };
+      return { valid: false, reason: `TILE OCCUPIED (${TILE_LABELS[tile.kind].toUpperCase()})`, cost: spec.cost };
     }
 
     if (this.funds < spec.cost) {
-      return { valid: false, reason: `Insufficient funds ($${spec.cost})`, cost: spec.cost };
+      return { valid: false, reason: `INSUFFICIENT FUNDS ($${spec.cost})`, cost: spec.cost };
     }
 
     return { valid: true, reason: '', cost: spec.cost };
+  }
+
+  computeZoneRect(x0: number, z0: number, x1: number, z1: number): Array<{ x: number; z: number }> {
+    const minX = Math.max(0, Math.min(x0, x1));
+    const maxX = Math.min(GRID_SIZE - 1, Math.max(x0, x1));
+    const minZ = Math.max(0, Math.min(z0, z1));
+    const maxZ = Math.min(GRID_SIZE - 1, Math.max(z0, z1));
+    const cells: Array<{ x: number; z: number }> = [];
+    for (let z = minZ; z <= maxZ; z++) {
+      for (let x = minX; x <= maxX; x++) {
+        cells.push({ x, z });
+        if (cells.length >= 64) return cells;
+      }
+    }
+    return cells;
+  }
+
+  computeDragTiles(tool: ToolId, x0: number, z0: number, x1: number, z1: number): Array<{ x: number; z: number }> {
+    if (tool === 'road' || tool === 'avenue') {
+      return this.computeRoadPath(x0, z0, x1, z1);
+    }
+    if (TOOL_SPECS[tool].draggable) {
+      return this.computeZoneRect(x0, z0, x1, z1);
+    }
+    return [{ x: x1, z: z1 }];
   }
 
   computeRoadPath(x0: number, z0: number, x1: number, z1: number): Array<{ x: number; z: number }> {

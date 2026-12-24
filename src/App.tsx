@@ -7,7 +7,6 @@ import type {
   Direction,
   DockTab,
   InspectorSnapshot,
-  PlacementCheck,
   SelectionTarget,
   SimMetrics,
   SimSpeed,
@@ -21,7 +20,7 @@ import { SimClockBar } from './hud/SimClockBar';
 import { ToolHintBar } from './hud/ToolHintBar';
 import { TopTelemetryBar } from './hud/TopTelemetryBar';
 import { WorldCalloutCard } from './hud/WorldCalloutCard';
-import { WorldRenderer, type SelectionProjection } from './render/WorldRenderer';
+import { WorldRenderer, type HoverUIInfo, type SelectionProjection } from './render/WorldRenderer';
 import type { ContractState } from './sim/contracts';
 
 const LENS_OPTIONS: Array<{ id: DataLens; label: string }> = [
@@ -67,15 +66,7 @@ export function App() {
     pop: simRef.current!.metrics.population,
   });
   const lastHistoryTickRef = useRef(simRef.current!.metrics.tick);
-  const [hoverInfo, setHoverInfo] = useState<{
-    x: number;
-    z: number;
-    screenX: number;
-    screenY: number;
-    check: PlacementCheck;
-    pathCount: number;
-    totalCost: number;
-  } | null>(null);
+  const [hoverInfo, setHoverInfo] = useState<HoverUIInfo | null>(null);
 
   const selectionRef = useRef<SelectionTarget>(null);
   selectionRef.current = selection;
@@ -249,57 +240,61 @@ export function App() {
     if (dataLens === 'flow') {
       return {
         title: 'Traffic Flow & Queues',
-        ramp: 'linear-gradient(90deg, #2fb36d 0%, #e8a82e 50%, #dc4437 100%)',
-        low: 'Free Flow',
-        high: 'Gridlock',
+        ramp: 'linear-gradient(90deg, #10B981 0%, #F59E0B 50%, #EF4444 100%)',
+        low: 'Emerald Free',
+        mid: 'Amber Busy',
+        high: 'Red Bottleneck',
         stats: [
           { label: 'Vehicles', val: String(metrics.vehicleCount) },
           { label: 'Queued', val: String(metrics.queuedCount) },
           { label: 'Fluidity', val: `${metrics.flowPct}%` },
         ],
-        desc: 'Click any signalized junction to tune green splits or toggle Adaptive timing.',
+        desc: 'Flow chevrons trace corridor direction; tune signals or widen busy avenues.',
       };
     }
     if (dataLens === 'heat') {
       return {
-        title: 'Thermal & Emissions',
-        ramp: 'linear-gradient(90deg, #4a7ea8 0%, #44b07e 34%, #eb9e2b 68%, #d93829 100%)',
-        low: 'Ambient',
-        high: 'Hotspot',
+        title: 'Thermal Load',
+        ramp: 'linear-gradient(90deg, #38BDF8 0%, #F59E0B 52%, #EF4444 100%)',
+        low: '22°C Cool',
+        mid: '60°C Warm',
+        high: '95+°C Critical',
         stats: [
-          { label: 'Avg Load', val: `${Math.round(metrics.avgHeat * 100)}%` },
-          { label: 'Peak', val: `${Math.round(metrics.peakHeat * 100)}%` },
+          { label: 'Avg Load', val: `${Math.round(22 + metrics.avgHeat * 78)}°C` },
+          { label: 'Peak', val: `${Math.round(22 + metrics.peakHeat * 78)}°C` },
           { label: 'Alerts', val: String(metrics.alertCount) },
         ],
-        desc: 'Industrial stacks and queued vehicles raise heat; parks & river cool nearby blocks.',
+        desc: 'Power plants and congested streets raise heat; civic parks and riverfronts cool.',
       };
     }
     if (dataLens === 'power') {
       return {
         title: 'Power Grid & Coverage',
-        ramp: 'linear-gradient(90deg, #27b56b 0%, #e6ac2e 60%, #dc3b32 100%)',
-        low: 'Headroom',
-        high: 'Overload',
+        ramp: 'linear-gradient(90deg, #38BDF8 0%, #FBBF24 55%, #EF4444 100%)',
+        low: 'Substation',
+        mid: 'Trunk Load',
+        high: 'Unpowered',
         stats: [
           { label: 'Supply', val: `${Math.round(metrics.powerSupplyMW)} MW` },
           { label: 'Demand', val: `${Math.round(metrics.powerDemandMW)} MW` },
           { label: 'Reserve', val: `${metrics.powerHeadroomPct}%` },
         ],
-        desc: 'Rings show substation voltage coverage; amber arcs carry trunk generation across the river.',
+        desc: 'Teal zones show substation reach; pulsing red buildings lack grid feed.',
       };
     }
     if (dataLens === 'path') {
       return {
-        title: 'OD Paths & Stability',
-        ramp: 'linear-gradient(90deg, #d64b3b 0%, #e5aa32 50%, #2fb36d 100%)',
-        low: 'Stressed',
-        high: 'Thriving',
+        title: 'OD Paths & Logistics',
+        ramp: 'linear-gradient(90deg, #10B981 0%, #F59E0B 50%, #EF4444 100%)',
+        low: 'Emerald Free',
+        mid: 'Amber Busy',
+        high: 'Red Bottleneck',
         stats: [
           { label: 'R Demand', val: `${Math.round(metrics.demandR * 100)}%` },
           { label: 'C Demand', val: `${Math.round(metrics.demandC * 100)}%` },
           { label: 'Stability', val: `${metrics.stabilityPct}%` },
         ],
-        desc: 'Arcs trace live commuter (green), freight (amber), and transit (blue) demand corridors.',
+        desc: 'Animated arcs trace commuter (green), freight (amber), and transit (cyan) routes.',
       };
     }
     return null;
@@ -333,38 +328,40 @@ export function App() {
         onJumpToAlert={jumpToAlert}
       />
 
-      {/* Left Column: Active Contract Card & Data-Lens Legend (stacked cleanly) */}
-      <div className="hud-left-stack">
+      {/* Top-Left Active Contract Tracker */}
+      <div style={{ position: 'fixed', top: '68px', left: '14px', zIndex: 20 }}>
         <ActiveContractCard
           contractState={contractState}
           completedToast={completedToast}
         />
-
-        {legendMeta && (
-          <aside className="hud-panel lens-legend" aria-label="Data Lens Legend">
-            <div className="legend-title-row">
-              <span>{legendMeta.title}</span>
-              <button className="icon-btn" onClick={() => setDataLens('none')} title="Close Lens (V)">
-                <Layers size={12} />
-              </button>
-            </div>
-            <div className="legend-ramp" style={{ background: legendMeta.ramp }} />
-            <div className="legend-scale">
-              <span>{legendMeta.low}</span>
-              <span>{legendMeta.high}</span>
-            </div>
-            <div className="legend-stats">
-              {legendMeta.stats.map((st) => (
-                <div className="legend-stat" key={st.label}>
-                  <span>{st.label}</span>
-                  <strong className="mono">{st.val}</strong>
-                </div>
-              ))}
-            </div>
-            <div className="legend-desc">{legendMeta.desc}</div>
-          </aside>
-        )}
       </div>
+
+      {/* Bottom-Left Data-Lens Legend Pill (shown ONLY when a lens is active) */}
+      {legendMeta && (
+        <aside className="hud-panel lens-legend" aria-label="Data Lens Legend">
+          <div className="legend-title-row">
+            <span>{legendMeta.title}</span>
+            <button className="icon-btn" onClick={() => setDataLens('none')} title="Close Lens (V)">
+              <Layers size={12} />
+            </button>
+          </div>
+          <div className="legend-ramp" style={{ background: legendMeta.ramp }} />
+          <div className="legend-scale">
+            <span>{legendMeta.low}</span>
+            <span>{legendMeta.mid}</span>
+            <span>{legendMeta.high}</span>
+          </div>
+          <div className="legend-stats">
+            {legendMeta.stats.map((st) => (
+              <div className="legend-stat" key={st.label}>
+                <span>{st.label}</span>
+                <strong className="mono">{st.val}</strong>
+              </div>
+            ))}
+          </div>
+          <div className="legend-desc">{legendMeta.desc}</div>
+        </aside>
+      )}
 
       {/* 3D-Anchored Contextual World Callout (projects directly onto clicked object) */}
       <WorldCalloutCard
@@ -449,18 +446,20 @@ export function App() {
         onResetCamera={() => rendererRef.current?.resetCamera()}
       />
 
-      {/* Ghost Placement Tooltip (one-line reason when blocked, cost when valid) */}
+      {/* Floating Cursor Placement Cost & Block Tooltip */}
       {hoverInfo && activeTool !== 'select' && (
         <div
-          className={`ghost-tooltip mono ${hoverInfo.check.valid ? 'ghost-valid' : 'ghost-invalid'}`}
+          className={`ghost-tooltip mono ${hoverInfo.validCount > 0 && hoverInfo.affordable ? 'ghost-valid' : 'ghost-invalid'}`}
           style={{
-            left: Math.min(window.innerWidth - 240, hoverInfo.screenX + 16),
-            top: Math.max(54, hoverInfo.screenY - 26),
+            left: Math.min(window.innerWidth - 280, hoverInfo.screenX + 16),
+            top: Math.max(66, hoverInfo.screenY - 28),
           }}
         >
-          {hoverInfo.check.valid
-            ? `${TOOL_SPECS[activeTool].shortLabel}${hoverInfo.pathCount > 1 ? ` ×${hoverInfo.pathCount}` : ''} · $${hoverInfo.totalCost || hoverInfo.check.cost}`
-            : hoverInfo.check.reason}
+          {hoverInfo.tileCount > 1
+            ? `${hoverInfo.validCount} ${hoverInfo.validCount === 1 ? 'TILE' : 'TILES'} · $${hoverInfo.totalCost.toLocaleString('en-US')}${hoverInfo.blockedReason ? ` · ${hoverInfo.blockedReason}` : ''}`
+            : hoverInfo.validCount === 1 && hoverInfo.affordable
+              ? `${TOOL_SPECS[activeTool].shortLabel.toUpperCase()} · $${hoverInfo.totalCost.toLocaleString('en-US')}`
+              : hoverInfo.blockedReason}
         </div>
       )}
     </div>

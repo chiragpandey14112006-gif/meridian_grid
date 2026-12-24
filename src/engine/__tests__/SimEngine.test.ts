@@ -87,4 +87,20 @@ describe('Meridian Grid SimEngine', () => {
     sim.step();
     expect(sim.metrics.powerSupplyMW).toBeLessThan(baseSupply);
   });
+
+  it('computes L-shaped road paths and rectangular zone drags with crisp block reasons', () => {
+    const sim = new SimEngine();
+
+    const roadDrag = sim.computeDragTiles('road', 2, 2, 4, 3);
+    expect(roadDrag).toHaveLength(4);
+
+    const rectDrag = sim.computeDragTiles('residential', 1, 1, 2, 2);
+    expect(rectDrag).toHaveLength(4);
+
+    const waterTile = sim.tiles.find((t) => t.terrain === 'water' && t.kind === 'water');
+    expect(sim.checkPlacement('residential', waterTile!.x, waterTile!.z).reason).toBe('CANNOT BUILD ON DEEP WATER');
+
+    const resTile = sim.tiles.find((t) => t.kind === 'residential');
+    expect(sim.checkPlacement('commercial', resTile!.x, resTile!.z).reason).toContain('TILE OCCUPIED');
+  });
 });

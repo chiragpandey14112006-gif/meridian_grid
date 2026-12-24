@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { TOOL_SPECS, isBuildingKind, isPowerSourceKind, isRoadKind } from '../engine/catalog';
+import { TOOL_SPECS, isBuildingKind, isRoadKind } from '../engine/catalog';
 import { SimEngine } from '../engine/SimEngine';
 import {
   CELL_SIZE,
@@ -8,7 +8,6 @@ import {
   HALF_WORLD,
   type DataLens,
   type Direction,
-  type PlacementCheck,
   type SelectionTarget,
   type SimSpeed,
   type TileKind,
@@ -16,18 +15,16 @@ import {
   type VisualTheme,
 } from '../engine/types';
 import { AmbientLifeController } from './AmbientLifeController';
+import { DataLensController } from './DataLensController';
 import { buildDioramaEnvironment, type DioramaEnvironment } from './environmentBuilder';
+import { PlacementController, type HoverPreviewSummary } from './PlacementController';
 import {
   BLUEPRINT_PALETTE,
   DAYLIGHT_PALETTE,
   GREYSCALE_PALETTE,
-  buildGhostMesh,
   buildRoadTileMesh,
   buildStructureTileMesh,
-  congestionColor,
-  heatColor,
-  powerColor,
-  valueColor,
+  lerpColorHex,
   type ThemePalette,
   type TileMeshBundle,
 } from './StructureFactory';
@@ -38,19 +35,35 @@ export interface SelectionProjection {
   visible: boolean;
 }
 
+export interface HoverUIInfo extends HoverPreviewSummary {
+  screenX: number;
+  screenY: number;
+}
+
 export interface RendererCallbacks {
   onSelect: (target: SelectionTarget) => void;
-  onHoverInfo: (info: {
-    x: number;
-    z: number;
-    screenX: number;
-    screenY: number;
-    check: PlacementCheck;
-    pathCount: number;
-    totalCost: number;
-  } | null) => void;
+  onHoverInfo: (info: HoverUIInfo | null) => void;
   onTelemetryTick: () => void;
   onProjectSelection?: (projection: SelectionProjection | null) => void;
+}
+
+interface ScalePopAnim {
+  group: THREE.Group;
+  age: number;
+  duration: number;
+}
+
+interface DemolishCollapseAnim {
+  group: THREE.Group;
+  age: number;
+  duration: number;
+}
+
+interface DustRingFX {
+  mesh: THREE.Mesh;
+  mat: THREE.MeshBasicMaterial;
+  age: number;
+  duration: number;
 }
 
 function clamp(v: number, lo: number, hi: number): number {
@@ -73,23 +86,30 @@ export class WorldRenderer {
   // World groups
   private envGroup = new THREE.Group();
   private tilesGroup = new THREE.Group();
-  private lensGroup = new THREE.Group();
+  private fxGroup = new THREE.Group();
   private selectionGroup = new THREE.Group();
-  private ghostGroup = new THREE.Group();
 
-  // Cached environment diorama & instanced living motion controllers
+  // Modular scene controllers
   private dioramaEnv!: DioramaEnvironment;
   private ambient!: AmbientLifeController;
+  private placement!: PlacementController;
+  private dataLensCtrl!: DataLensController;
   private gridHelper!: THREE.GridHelper;
-  private heatMesh!: THREE.Mesh;
-  private heatColors!: Float32Array;
-  private powerLinesGroup = new THREE.Group();
-  private pathArcsGroup = new THREE.Group();
-  private coverageRingsGroup = new THREE.Group();
-  private tracerDots: Array<{ mesh: THREE.Mesh; curve: THREE.QuadraticBezierCurve3; phase: number; speed: number }> = [];
 
-  // Tile bundles
+  // Tile bundles & tactile FX tracking
   private tileBundles: Array<TileMeshBundle | null> = new Array(GRID_SIZE * GRID_SIZE).fill(null);
+  private prevTileKinds: TileKind[] = new Array(GRID_SIZE * GRID_SIZE).fill('empty');
+  private prevTileLevels: number[] = new Array(GRID_SIZE * GRID_SIZE).fill(1);
+  private hasBooted = false;
+  private placeAnims: ScalePopAnim[] = [];
+  private demolishAnims: DemolishCollapseAnim[] = [];
+  private dustRings: DustRingFX[] = [];
+  private dustRingGeo = new THREE.RingGeometry(0.32, 0.54, 22);
+
+  // Smooth terrain desaturation interpolation state
+  private desatMix = 0;
+  private targetDesat = 0;
+  private blendedPalette: ThemePalette = { ...DAYLIGHT_PALETTE };
 
   // Selection gizmo & zero-alloc 3D screen-space projection cache
   private selectionBracket!: THREE.Group;
@@ -108,7 +128,6 @@ export class WorldRenderer {
   private theme: VisualTheme = 'daylight';
   private selection: SelectionTarget = null;
   private lastTerrainVersion = -1;
-  private lastLensRebuildKey = '';
 
   // Camera inertia state (balanced isometric tilt showing hills/mountains framing the city)
   private camTarget = new THREE.Vector3(0, 0.3, 0.5);
@@ -134,7 +153,6 @@ export class WorldRenderer {
   private lastPointerY = 0;
   private downX = 0;
   private downY = 0;
-  private lastGhostKey = '';
 
   // Loop timing
   private rafId = 0;
@@ -176,6 +194,8 @@ export class WorldRenderer {
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.06;
+    this.renderer.domElement.setAttribute('role', 'application');
+    this.renderer.domElement.setAttribute('aria-label', 'Simulation Viewport');
     container.appendChild(this.renderer.domElement);
 
     // Sunlit golden-daylight diorama lighting rig (sky/meadow bounce + tight city shadow frustum)
@@ -201,20 +221,21 @@ export class WorldRenderer {
     this.rimLight.position.set(-28, 16, -24);
     this.scene.add(this.rimLight);
 
+    this.dustRingGeo.rotateX(-Math.PI / 2);
+
     this.scene.add(this.envGroup);
     this.scene.add(this.tilesGroup);
-    this.scene.add(this.lensGroup);
+    this.scene.add(this.fxGroup);
     this.scene.add(this.selectionGroup);
-    this.scene.add(this.ghostGroup);
-
-    this.lensGroup.add(this.powerLinesGroup);
-    this.lensGroup.add(this.pathArcsGroup);
-    this.lensGroup.add(this.coverageRingsGroup);
 
     this.buildEnvironment();
     this.ambient = new AmbientLifeController(this.sim, this.getActivePalette());
+    this.placement = new PlacementController(this.sim);
+    this.dataLensCtrl = new DataLensController(this.sim);
     this.scene.add(this.ambient.group);
-    this.buildHeatPlane();
+    this.scene.add(this.placement.group);
+    this.scene.add(this.dataLensCtrl.group);
+
     this.buildSelectionGizmo();
     this.rebuildAllTiles();
     this.updateCameraTransform();
@@ -243,9 +264,22 @@ export class WorldRenderer {
     this.loop(this.lastFrameTime);
   }
 
-  private getActivePalette(): ThemePalette {
-    if (this.dataLens !== 'none') return GREYSCALE_PALETTE;
+  private getBasePalette(): ThemePalette {
     return this.theme === 'blueprint' ? BLUEPRINT_PALETTE : DAYLIGHT_PALETTE;
+  }
+
+  private computeBlendedPalette(mix: number): ThemePalette {
+    if (mix <= 0.001) return this.getBasePalette();
+    if (mix >= 0.999) return GREYSCALE_PALETTE;
+    const base = this.getBasePalette();
+    for (const k of Object.keys(base) as Array<keyof ThemePalette>) {
+      this.blendedPalette[k] = lerpColorHex(base[k], GREYSCALE_PALETTE[k], mix);
+    }
+    return this.blendedPalette;
+  }
+
+  private getActivePalette(): ThemePalette {
+    return this.computeBlendedPalette(this.desatMix);
   }
 
   setTool(tool: ToolId): void {
@@ -253,15 +287,13 @@ export class WorldRenderer {
     this.tool = tool;
     this.isDraggingBuild = false;
     this.dragStartTile = null;
-    this.lastGhostKey = '';
     this.gridHelper.visible = tool !== 'select' || this.theme === 'blueprint';
-    this.rebuildGhost();
+    this.placement.updatePreview(tool, this.rotation, this.hoverTile, null, false, this.getActivePalette());
   }
 
   setRotation(rot: Direction): void {
     this.rotation = rot;
-    this.lastGhostKey = '';
-    this.rebuildGhost();
+    this.placement.updatePreview(this.tool, rot, this.hoverTile, this.dragStartTile, this.isDraggingBuild, this.getActivePalette());
   }
 
   setSpeed(speed: SimSpeed): void {
@@ -271,16 +303,16 @@ export class WorldRenderer {
   setDataLens(lens: DataLens): void {
     if (this.dataLens === lens) return;
     this.dataLens = lens;
-    this.applyAtmosphere();
-    this.updateLensColorsImmediate();
-    this.rebuildLensOverlays(true);
+    this.targetDesat = lens === 'none' ? 0 : 1;
+    this.dataLensCtrl.rebuildOverlays(lens, true);
+    this.dataLensCtrl.applyTileColors(lens, this.getActivePalette(), this.tileBundles, this.clockSec);
   }
 
   setTheme(theme: VisualTheme): void {
     if (this.theme === theme) return;
     this.theme = theme;
     this.applyAtmosphere();
-    this.updateLensColorsImmediate();
+    this.dataLensCtrl.applyTileColors(this.dataLens, this.getActivePalette(), this.tileBundles, this.clockSec);
     this.gridHelper.visible = this.tool !== 'select' || this.theme === 'blueprint';
   }
 
@@ -316,27 +348,22 @@ export class WorldRenderer {
     const pal = this.getActivePalette();
     this.scene.background = new THREE.Color(pal.bg);
     this.scene.fog = new THREE.Fog(pal.fog, 62, 158);
-    this.dioramaEnv.updatePalette(pal, this.theme, this.dataLens !== 'none');
+    this.dioramaEnv.setDesaturateMix(pal, this.theme, this.desatMix);
     this.ambient.updateAtmosphere(pal, this.theme, this.dataLens);
 
-    if (this.theme === 'blueprint' && this.dataLens === 'none') {
-      this.sunLight.intensity = 1.08;
-      this.sunLight.color.setHex(0xcbe2f7);
-      this.hemiLight.intensity = 0.72;
-      this.hemiLight.color.setHex(0x88b4e0);
-      this.hemiLight.groundColor.setHex(0x162435);
-    } else if (this.dataLens !== 'none') {
-      this.sunLight.intensity = 1.18;
-      this.sunLight.color.setHex(0xffffff);
-      this.hemiLight.intensity = 0.96;
-      this.hemiLight.color.setHex(0xf4f5f7);
-      this.hemiLight.groundColor.setHex(0xa8aeb5);
+    const m = this.desatMix;
+    if (this.theme === 'blueprint') {
+      this.sunLight.intensity = 1.08 + (1.18 - 1.08) * m;
+      this.sunLight.color.setHex(lerpColorHex(0xcbe2f7, 0xffffff, m));
+      this.hemiLight.intensity = 0.72 + (0.96 - 0.72) * m;
+      this.hemiLight.color.setHex(lerpColorHex(0x88b4e0, 0xf4f5f7, m));
+      this.hemiLight.groundColor.setHex(lerpColorHex(0x162435, 0xa8aeb5, m));
     } else {
-      this.sunLight.intensity = 2.02;
-      this.sunLight.color.setHex(0xfff2d6);
-      this.hemiLight.intensity = 0.78;
-      this.hemiLight.color.setHex(0xdceeff);
-      this.hemiLight.groundColor.setHex(0x5e6b4f);
+      this.sunLight.intensity = 2.02 + (1.18 - 2.02) * m;
+      this.sunLight.color.setHex(lerpColorHex(0xfff2d6, 0xffffff, m));
+      this.hemiLight.intensity = 0.78 + (0.96 - 0.78) * m;
+      this.hemiLight.color.setHex(lerpColorHex(0xdceeff, 0xf4f5f7, m));
+      this.hemiLight.groundColor.setHex(lerpColorHex(0x5e6b4f, 0xa8aeb5, m));
     }
     this.rebuildGridHelper(pal.gridLine);
   }
@@ -366,25 +393,6 @@ export class WorldRenderer {
     this.dioramaEnv = buildDioramaEnvironment(this.sim, pal);
     this.envGroup.add(this.dioramaEnv.group);
     this.rebuildGridHelper(pal.gridLine);
-  }
-
-  private buildHeatPlane(): void {
-    const size = GRID_SIZE * CELL_SIZE;
-    const geom = new THREE.PlaneGeometry(size, size, GRID_SIZE - 1, GRID_SIZE - 1);
-    geom.rotateX(-Math.PI / 2);
-    const count = geom.attributes.position.count;
-    this.heatColors = new Float32Array(count * 3);
-    geom.setAttribute('color', new THREE.BufferAttribute(this.heatColors, 3));
-    const mat = new THREE.MeshBasicMaterial({
-      vertexColors: true,
-      transparent: true,
-      opacity: 0.44,
-      depthWrite: false,
-    });
-    this.heatMesh = new THREE.Mesh(geom, mat);
-    this.heatMesh.position.y = 0.045; // sits neatly under road lane markings & crosswalks!
-    this.heatMesh.visible = false;
-    this.lensGroup.add(this.heatMesh);
   }
 
   private buildSelectionGizmo(): void {
@@ -450,14 +458,53 @@ export class WorldRenderer {
     });
   }
 
+  private spawnDustRing(wx: number, wz: number, colorHex: number): void {
+    const mat = new THREE.MeshBasicMaterial({
+      color: colorHex,
+      transparent: true,
+      opacity: 0.56,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const mesh = new THREE.Mesh(this.dustRingGeo, mat);
+    mesh.position.set(wx, 0.09, wz);
+    mesh.scale.setScalar(0.65);
+    this.fxGroup.add(mesh);
+    this.dustRings.push({ mesh, mat, age: 0, duration: 0.24 });
+  }
+
   private rebuildAllTiles(): void {
-    // Clear and dispose existing bundles cleanly
+    // Count mutated tiles so bulk resets skip mass pop animations
+    let changedCount = 0;
+    if (this.hasBooted) {
+      for (const tile of this.sim.tiles) {
+        if (
+          this.prevTileKinds[tile.index] !== tile.kind ||
+          this.prevTileLevels[tile.index] !== tile.level
+        ) {
+          changedCount++;
+        }
+      }
+    }
+    const animateChanges = this.hasBooted && changedCount > 0 && changedCount <= 36;
+
     for (let i = 0; i < this.tileBundles.length; i++) {
       const b = this.tileBundles[i];
-      if (b) {
-        this.tilesGroup.remove(b.group);
+      if (!b) continue;
+      const tile = this.sim.tiles[i];
+      const wasOccupied = this.prevTileKinds[i] !== 'empty' && this.prevTileKinds[i] !== 'water';
+      const nowCleared = tile.kind === 'empty' || tile.kind === 'water';
+
+      this.tilesGroup.remove(b.group);
+      this.tileBundles[i] = null;
+
+      if (animateChanges && wasOccupied && nowCleared) {
+        // 140ms tactile demolish collapse animation
+        this.fxGroup.add(b.group);
+        this.demolishAnims.push({ group: b.group, age: 0, duration: 0.14 });
+        this.spawnDustRing(this.sim.tileToWorldX(tile.x), this.sim.tileToWorldZ(tile.z), 0xc4b9a5);
+      } else {
         this.disposeGroupResources(b.group);
-        this.tileBundles[i] = null;
       }
     }
 
@@ -466,7 +513,13 @@ export class WorldRenderer {
     const emitters: Array<{ anchor: THREE.Vector3; age: number; life: number; driftX: number; driftZ: number }> = [];
 
     for (const tile of this.sim.tiles) {
+      const oldKind = this.prevTileKinds[tile.index];
+      const oldLevel = this.prevTileLevels[tile.index];
+      this.prevTileKinds[tile.index] = tile.kind;
+      this.prevTileLevels[tile.index] = tile.level;
+
       if (tile.kind === 'empty' || tile.kind === 'water') continue;
+
       let bundle: TileMeshBundle;
       if (isRoadKind(tile.kind)) {
         const mask = this.sim.getNeighborMask(tile.x, tile.z);
@@ -480,7 +533,13 @@ export class WorldRenderer {
       this.tilesGroup.add(bundle.group);
       this.tileBundles[tile.index] = bundle;
 
-      // Seed pooled smoke emitters for gas turbine & industrial stacks
+      // 180ms spring scale-in pop + expanding dust ring on new build or upgrade
+      if (animateChanges && (oldKind === 'empty' || oldKind === 'water' || oldKind !== tile.kind || tile.level > oldLevel)) {
+        bundle.group.scale.set(1, 0.2, 1);
+        this.placeAnims.push({ group: bundle.group, age: 0, duration: 0.18 });
+        this.spawnDustRing(wx, wz, 0xeae4d7);
+      }
+
       if (bundle.smokeAnchors.length > 0) {
         for (const localAnchor of bundle.smokeAnchors) {
           const worldAnchor = localAnchor.clone();
@@ -499,197 +558,12 @@ export class WorldRenderer {
       }
     }
 
+    this.hasBooted = true;
     this.ambient.syncSmokeEmitters(emitters);
     this.ambient.rebuildPowerCorridor(palette);
     this.ambient.updateAtmosphere(palette, this.theme, this.dataLens);
     this.lastTerrainVersion = this.sim.terrainVersion;
-    this.updateLensColorsImmediate();
-  }
-
-  private updateLensColorsImmediate(): void {
-    const lens = this.dataLens;
-    const pal = this.getActivePalette();
-
-    for (const tile of this.sim.tiles) {
-      const b = this.tileBundles[tile.index];
-      if (!b) continue;
-
-      // Always restore base palette roles first so switching ANY lens or theme is instantaneous & leak-free!
-      for (const entry of b.paletteMats) {
-        entry.mat.color.setHex(pal[entry.role]);
-      }
-
-      if (lens === 'none') {
-        continue;
-      }
-
-      if (lens === 'flow') {
-        if (isRoadKind(tile.kind) && b.roadMat) {
-          b.roadMat.color.setHex(congestionColor(tile.congestion));
-        }
-        // Every non-road building (including transit_hub & trees) stays crisp neutral greyscale!
-      } else if (lens === 'heat') {
-        const col = heatColor(tile.heat);
-        if (b.roadMat) b.roadMat.color.setHex(heatColor(tile.heat * 0.85));
-        if (b.primaryMat) b.primaryMat.color.setHex(col);
-        if (b.accentMat) b.accentMat.color.setHex(col);
-      } else if (lens === 'power') {
-        if (isPowerSourceKind(tile.kind)) {
-          if (b.primaryMat) b.primaryMat.color.setHex(0xf59e0b);
-          if (b.accentMat) b.accentMat.color.setHex(0xfbbf24);
-        } else if (tile.kind === 'substation') {
-          if (b.primaryMat) b.primaryMat.color.setHex(0x0ea5e9);
-          if (b.accentMat) b.accentMat.color.setHex(0x38bdf8);
-        } else if (isRoadKind(tile.kind) && b.roadMat) {
-          b.roadMat.color.setHex(tile.powered ? 0x4b5563 : 0xdc3b32);
-        } else if (isBuildingKind(tile.kind) || tile.kind === 'transit_hub') {
-          const col = powerColor(tile.powered, tile.powerLoadRatio);
-          if (b.primaryMat) b.primaryMat.color.setHex(col);
-          if (b.accentMat) b.accentMat.color.setHex(col);
-        }
-      } else if (lens === 'path') {
-        if (isRoadKind(tile.kind) && b.roadMat) {
-          b.roadMat.color.setHex(0x4b535d);
-        } else if (isBuildingKind(tile.kind)) {
-          const col = valueColor(tile.landValue);
-          if (b.primaryMat) b.primaryMat.color.setHex(col);
-        } else if (tile.kind === 'transit_hub' && b.accentMat) {
-          b.accentMat.color.setHex(0x38bdf8);
-        }
-      }
-    }
-
-    // Update heat vertex color plane
-    this.heatMesh.visible = lens === 'heat';
-    if (lens === 'heat') {
-      const c = new THREE.Color();
-      for (let z = 0; z < GRID_SIZE; z++) {
-        for (let x = 0; x < GRID_SIZE; x++) {
-          const t = this.sim.getTile(x, z)!;
-          c.setHex(heatColor(t.heat));
-          const i3 = (z * GRID_SIZE + x) * 3;
-          this.heatColors[i3] = c.r;
-          this.heatColors[i3 + 1] = c.g;
-          this.heatColors[i3 + 2] = c.b;
-        }
-      }
-      this.heatMesh.geometry.attributes.color.needsUpdate = true;
-    }
-  }
-
-  private clearGroup(g: THREE.Group): void {
-    while (g.children.length > 0) {
-      const child = g.children.pop()!;
-      if (child instanceof THREE.Mesh || child instanceof THREE.Line) {
-        child.geometry.dispose();
-        const m = child.material;
-        if (Array.isArray(m)) m.forEach((mm) => mm.dispose());
-        else m.dispose();
-      }
-    }
-  }
-
-  private rebuildLensOverlays(force = false): void {
-    const key = `${this.dataLens}:${this.sim.terrainVersion}:${this.sim.powerLinks.length}:${this.sim.pathArcs.length}`;
-    if (!force && key === this.lastLensRebuildKey) return;
-    this.lastLensRebuildKey = key;
-
-    this.clearGroup(this.powerLinesGroup);
-    this.clearGroup(this.pathArcsGroup);
-    this.clearGroup(this.coverageRingsGroup);
-    this.tracerDots = [];
-
-    if (this.dataLens === 'power') {
-      // Substation coverage rings on ground plane
-      for (const tile of this.sim.tiles) {
-        if (tile.kind !== 'substation') continue;
-        const wx = this.sim.tileToWorldX(tile.x);
-        const wz = this.sim.tileToWorldZ(tile.z);
-        const fill = new THREE.Mesh(
-          new THREE.CircleGeometry(6.2 * CELL_SIZE, 40),
-          new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.1, depthWrite: false }),
-        );
-        fill.rotation.x = -Math.PI / 2;
-        fill.position.set(wx, 0.13, wz);
-        this.coverageRingsGroup.add(fill);
-        const ring = new THREE.Mesh(
-          new THREE.RingGeometry(6.14 * CELL_SIZE, 6.26 * CELL_SIZE, 48),
-          new THREE.MeshBasicMaterial({ color: 0x0ea5e9, transparent: true, opacity: 0.58, side: THREE.DoubleSide, depthWrite: false }),
-        );
-        ring.rotation.x = -Math.PI / 2;
-        ring.position.set(wx, 0.14, wz);
-        this.coverageRingsGroup.add(ring);
-      }
-
-      // High-voltage distribution arcs rendered as crisp visible 3D tubes!
-      for (const link of this.sim.powerLinks) {
-        const yBase = link.kind === 'trunk' ? 1.65 : 0.95;
-        const start = new THREE.Vector3(link.fromX, yBase, link.fromZ);
-        const end = new THREE.Vector3(link.toX, yBase, link.toZ);
-        const mid = start.clone().lerp(end, 0.5);
-        mid.y += link.kind === 'trunk' ? 2.4 : 0.75;
-        const curve = new THREE.QuadraticBezierCurve3(start, mid, end);
-        const col = link.loadRatio > 0.96 ? 0xef4444 : link.kind === 'trunk' ? 0xf59e0b : 0x0ea5e9;
-        const radius = link.kind === 'trunk' ? 0.08 : 0.038;
-        const tube = new THREE.Mesh(
-          new THREE.TubeGeometry(curve, 20, radius, 6, false),
-          new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: link.kind === 'trunk' ? 0.92 : 0.55 }),
-        );
-        this.powerLinesGroup.add(tube);
-
-        if (link.kind === 'trunk') {
-          const dot = new THREE.Mesh(
-            new THREE.SphereGeometry(0.18, 8, 8),
-            new THREE.MeshBasicMaterial({ color: 0xffffff }),
-          );
-          this.powerLinesGroup.add(dot);
-          this.tracerDots.push({ mesh: dot, curve, phase: Math.random(), speed: 0.42 });
-        }
-      }
-    } else if (this.dataLens === 'path') {
-      // Animated curved OD trajectory tubes + traveling tracer beads
-      for (const arc of this.sim.pathArcs) {
-        const start = new THREE.Vector3(arc.fromX, 0.35, arc.fromZ);
-        const end = new THREE.Vector3(arc.toX, 0.35, arc.toZ);
-        const dist = start.distanceTo(end);
-        const mid = start.clone().lerp(end, 0.5);
-        mid.y = 1.9 + Math.min(5.2, dist * 0.24);
-        const curve = new THREE.QuadraticBezierCurve3(start, mid, end);
-        const col = arc.kind === 'transit' ? 0x0ea5e9 : arc.kind === 'freight' ? 0xe69a2e : 0x2fb36d;
-        const tube = new THREE.Mesh(
-          new THREE.TubeGeometry(curve, 24, 0.06, 6, false),
-          new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.78 }),
-        );
-        this.pathArcsGroup.add(tube);
-
-        const dot = new THREE.Mesh(
-          new THREE.SphereGeometry(0.16, 8, 8),
-          new THREE.MeshBasicMaterial({ color: 0xffffff }),
-        );
-        this.pathArcsGroup.add(dot);
-        this.tracerDots.push({ mesh: dot, curve, phase: Math.random(), speed: 0.32 + arc.volume * 0.25 });
-      }
-    } else if (this.dataLens === 'flow') {
-      // Subtle animated trunk flow dashes on avenue spines
-      for (const tile of this.sim.tiles) {
-        if (!tile.signal.isIntersection || tile.congestion < 0.35) continue;
-        const wx = this.sim.tileToWorldX(tile.x);
-        const wz = this.sim.tileToWorldZ(tile.z);
-        const pad = new THREE.Mesh(
-          new THREE.RingGeometry(0.88, 1.08, 24),
-          new THREE.MeshBasicMaterial({
-            color: congestionColor(tile.congestion),
-            transparent: true,
-            opacity: 0.75,
-            side: THREE.DoubleSide,
-            depthWrite: false,
-          }),
-        );
-        pad.rotation.x = -Math.PI / 2;
-        pad.position.set(wx, 0.14, wz);
-        this.coverageRingsGroup.add(pad);
-      }
-    }
+    this.dataLensCtrl.applyTileColors(this.dataLens, palette, this.tileBundles, this.clockSec);
   }
 
   private updateSelectionGizmo(): void {
@@ -844,76 +718,61 @@ export class WorldRenderer {
       this.lastProjSent = false;
     }
 
-    // 4. Animate river normal waves softly
-    this.dioramaEnv.animateWater(dt, this.clockSec);
-
-    // 5. Animate tracer dots along power & OD path arcs
-    for (const dot of this.tracerDots) {
-      dot.phase = (dot.phase + dt * dot.speed) % 1;
-      const pos = dot.curve.getPoint(dot.phase);
-      dot.mesh.position.copy(pos);
-    }
-  }
-
-  private rebuildGhost(): void {
-    this.clearGroup(this.ghostGroup);
-    if (this.tool === 'select' || !this.hoverTile) return;
-
-    const pal = this.getActivePalette();
-    let tilesToPreview: Array<{ x: number; z: number }>;
-    if (this.isDraggingBuild && this.dragStartTile && TOOL_SPECS[this.tool].draggable) {
-      tilesToPreview = this.sim.computeRoadPath(
-        this.dragStartTile.x,
-        this.dragStartTile.z,
-        this.hoverTile.x,
-        this.hoverTile.z,
-      );
-    } else {
-      tilesToPreview = [this.hoverTile];
+    // 4. Smooth terrain desaturation transition (160ms lens sweep)
+    if (Math.abs(this.desatMix - this.targetDesat) > 0.001) {
+      const step = dt * 6.5;
+      if (this.desatMix < this.targetDesat) this.desatMix = Math.min(this.targetDesat, this.desatMix + step);
+      else this.desatMix = Math.max(this.targetDesat, this.desatMix - step);
+      this.applyAtmosphere();
+      this.dataLensCtrl.applyTileColors(this.dataLens, this.getActivePalette(), this.tileBundles, this.clockSec);
     }
 
-    for (const pt of tilesToPreview) {
-      const check = this.sim.checkPlacement(this.tool, pt.x, pt.z);
-      const wx = this.sim.tileToWorldX(pt.x);
-      const wz = this.sim.tileToWorldZ(pt.z);
-      const tintColor = check.valid ? 0x22c55e : 0xef4444;
-
-      if (this.tool === 'bulldoze') {
-        const box = new THREE.Mesh(
-          new THREE.BoxGeometry(CELL_SIZE * 0.96, 0.45, CELL_SIZE * 0.96),
-          new THREE.MeshBasicMaterial({ color: tintColor, transparent: true, opacity: 0.36, depthWrite: false }),
-        );
-        box.position.set(wx, 0.25, wz);
-        this.ghostGroup.add(box);
-      } else {
-        const preview = buildGhostMesh(this.tool as TileKind, pal);
-        preview.position.set(wx, 0.04, wz);
-        if (!isRoadKind(this.tool as TileKind)) {
-          preview.rotation.y = -this.rotation * (Math.PI / 2);
-        }
-        preview.traverse((obj) => {
-          if (obj instanceof THREE.Mesh) {
-            obj.castShadow = false;
-            obj.receiveShadow = false;
-            obj.material = new THREE.MeshBasicMaterial({
-              color: tintColor,
-              transparent: true,
-              opacity: check.valid ? 0.44 : 0.56,
-              depthWrite: false,
-            });
-          }
-        });
-        this.ghostGroup.add(preview);
+    // 5. Tactile build spring scale-in pop (180ms)
+    for (let i = this.placeAnims.length - 1; i >= 0; i--) {
+      const a = this.placeAnims[i];
+      a.age += dt;
+      const t = Math.min(1, a.age / a.duration);
+      const sy = t < 0.7
+        ? 0.2 + 0.84 * (1 - (1 - t / 0.7) * (1 - t / 0.7))
+        : 1.04 - 0.04 * ((t - 0.7) / 0.3);
+      a.group.scale.set(1, sy, 1);
+      if (t >= 1) {
+        a.group.scale.set(1, 1, 1);
+        this.placeAnims.splice(i, 1);
       }
-
-      // Crisp ground outline border
-      const edges = new THREE.LineSegments(
-        new THREE.EdgesGeometry(new THREE.BoxGeometry(CELL_SIZE * 0.98, 0.08, CELL_SIZE * 0.98)),
-        new THREE.LineBasicMaterial({ color: tintColor }),
-      );
-      edges.position.set(wx, 0.06, wz);
-      this.ghostGroup.add(edges);
     }
+
+    // 6. Tactile demolish collapse (140ms) + clean disposal
+    for (let i = this.demolishAnims.length - 1; i >= 0; i--) {
+      const a = this.demolishAnims[i];
+      a.age += dt;
+      const t = Math.min(1, a.age / a.duration);
+      a.group.scale.set(1 + 0.08 * t, Math.max(0.08, 1 - 0.9 * t), 1 + 0.08 * t);
+      a.group.position.y = -0.14 * t;
+      if (t >= 1) {
+        this.fxGroup.remove(a.group);
+        this.disposeGroupResources(a.group);
+        this.demolishAnims.splice(i, 1);
+      }
+    }
+
+    // 7. Expanding dust rings
+    for (let i = this.dustRings.length - 1; i >= 0; i--) {
+      const r = this.dustRings[i];
+      r.age += dt;
+      const t = Math.min(1, r.age / r.duration);
+      r.mesh.scale.setScalar(0.65 + 1.05 * t);
+      r.mat.opacity = 0.56 * (1 - t);
+      if (t >= 1) {
+        this.fxGroup.remove(r.mesh);
+        r.mat.dispose();
+        this.dustRings.splice(i, 1);
+      }
+    }
+
+    // 8. Animate river normal waves & Data-Lens pulses/tracers
+    this.dioramaEnv.animateWater(dt, this.clockSec);
+    this.dataLensCtrl.animate(dt, this.clockSec, this.dataLens, this.getActivePalette(), this.tileBundles);
   }
 
   private getTileAtPointer(clientX: number, clientY: number): { x: number; z: number } | null {
@@ -953,45 +812,26 @@ export class WorldRenderer {
 
     if (this.tool === 'select' || !coord) {
       this.callbacks.onHoverInfo(null);
-      if (!coord) {
-        this.clearGroup(this.ghostGroup);
-        this.lastGhostKey = '';
-      }
+      if (!coord) this.placement.clear();
       return;
     }
 
-    const dragKey = this.isDraggingBuild && this.dragStartTile
-      ? `${this.dragStartTile.x},${this.dragStartTile.z}`
-      : 'single';
-    const key = `${this.tool}:${this.rotation}:${coord.x},${coord.z}:${dragKey}:${this.sim.terrainVersion}`;
-    if (key !== this.lastGhostKey) {
-      this.lastGhostKey = key;
-      this.rebuildGhost();
+    const summary = this.placement.updatePreview(
+      this.tool,
+      this.rotation,
+      coord,
+      this.dragStartTile,
+      this.isDraggingBuild,
+      this.getActivePalette(),
+    );
+    if (!summary) {
+      this.callbacks.onHoverInfo(null);
+      return;
     }
-
-    const path = this.isDraggingBuild && this.dragStartTile && TOOL_SPECS[this.tool].draggable
-      ? this.sim.computeRoadPath(this.dragStartTile.x, this.dragStartTile.z, coord.x, coord.z)
-      : [coord];
-
-    let totalCost = 0;
-    let firstInvalid: PlacementCheck | null = null;
-    for (const pt of path) {
-      const c = this.sim.checkPlacement(this.tool, pt.x, pt.z);
-      if (c.valid) totalCost += c.cost;
-      else if (!firstInvalid) firstInvalid = c;
-    }
-    const primaryCheck = path.length === 1
-      ? this.sim.checkPlacement(this.tool, coord.x, coord.z)
-      : { valid: totalCost > 0 || !firstInvalid, reason: firstInvalid ? firstInvalid.reason : '', cost: totalCost };
-
     this.callbacks.onHoverInfo({
-      x: coord.x,
-      z: coord.z,
+      ...summary,
       screenX: clientX,
       screenY: clientY,
-      check: primaryCheck,
-      pathCount: path.length,
-      totalCost,
     });
   }
 
@@ -1042,7 +882,6 @@ export class WorldRenderer {
       if (coord && TOOL_SPECS[this.tool].draggable) {
         this.isDraggingBuild = true;
         this.dragStartTile = coord;
-        this.lastGhostKey = '';
         this.updateHoverFeedback(e.clientX, e.clientY);
       }
     }
@@ -1059,17 +898,16 @@ export class WorldRenderer {
 
     if (e.button === 0 && this.isDraggingBuild && this.dragStartTile && this.tool !== 'select') {
       const endCoord = this.getTileAtPointer(e.clientX, e.clientY) ?? this.dragStartTile;
-      const path = this.sim.computeRoadPath(this.dragStartTile.x, this.dragStartTile.z, endCoord.x, endCoord.z);
+      const tiles = this.sim.computeDragTiles(this.tool, this.dragStartTile.x, this.dragStartTile.z, endCoord.x, endCoord.z);
       let applied = false;
-      for (const pt of path) {
+      for (const pt of tiles) {
         if (this.sim.applyTool(this.tool, pt.x, pt.z, this.rotation)) applied = true;
       }
       this.isDraggingBuild = false;
       this.dragStartTile = null;
-      this.lastGhostKey = '';
       if (applied) {
         this.rebuildAllTiles();
-        this.rebuildLensOverlays(true);
+        this.dataLensCtrl.rebuildOverlays(this.dataLens, true);
         this.callbacks.onTelemetryTick();
       }
       this.updateHoverFeedback(e.clientX, e.clientY);
@@ -1103,9 +941,8 @@ export class WorldRenderer {
         const coord = this.getTileAtPointer(e.clientX, e.clientY);
         if (coord && this.sim.applyTool(this.tool, coord.x, coord.z, this.rotation)) {
           this.rebuildAllTiles();
-          this.rebuildLensOverlays(true);
+          this.dataLensCtrl.rebuildOverlays(this.dataLens, true);
           this.callbacks.onTelemetryTick();
-          this.lastGhostKey = '';
           this.updateHoverFeedback(e.clientX, e.clientY);
         }
       }
@@ -1201,7 +1038,7 @@ export class WorldRenderer {
 
     if (this.sim.terrainVersion !== this.lastTerrainVersion) {
       this.rebuildAllTiles();
-      this.rebuildLensOverlays(true);
+      this.dataLensCtrl.rebuildOverlays(this.dataLens, true);
     }
 
     const alpha = clamp(this.accumulator / FIXED_DT, 0, 1);
@@ -1213,8 +1050,8 @@ export class WorldRenderer {
     if (this.hudTimer >= 0.12) {
       this.hudTimer = 0;
       if (this.dataLens !== 'none') {
-        this.updateLensColorsImmediate();
-        this.rebuildLensOverlays(false);
+        this.dataLensCtrl.applyTileColors(this.dataLens, this.getActivePalette(), this.tileBundles, this.clockSec);
+        this.dataLensCtrl.rebuildOverlays(this.dataLens, false);
       }
       this.callbacks.onTelemetryTick();
     }
@@ -1236,10 +1073,12 @@ export class WorldRenderer {
     window.removeEventListener('keyup', this.onKeyUpBound);
     this.dioramaEnv.dispose();
     this.ambient.dispose();
+    this.placement.dispose();
+    this.dataLensCtrl.dispose();
+    this.dustRingGeo.dispose();
     this.disposeGroupResources(this.tilesGroup);
-    this.disposeGroupResources(this.lensGroup);
+    this.disposeGroupResources(this.fxGroup);
     this.disposeGroupResources(this.selectionGroup);
-    this.disposeGroupResources(this.ghostGroup);
     this.renderer.dispose();
     if (dom.parentNode === this.container) {
       this.container.removeChild(dom);
